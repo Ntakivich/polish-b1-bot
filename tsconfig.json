@@ -11,7 +11,9 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "verbatimModuleSyntax": false,
-    "types": ["node"]
+    "types": ["node"],
+    // Explicit, so Vercel's per-function TypeScript 7 check finds @types/node too.
+    "typeRoots": ["./node_modules/@types"]
   },
   "include": ["api", "src", "scripts", "test"]
 }
