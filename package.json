@@ -1,0 +1,35 @@
+{
+  "name": "polish-b1-bot",
+  "version": "0.1.0",
+  "description": "Telegram bot that prepares learners for the Polish state certificate exam at level B1 — fully in Polish, powered by Gemini.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "dev": "tsx --env-file=.env.local scripts/dev.ts",
+    "db:migrate": "tsx --env-file=.env.local scripts/migrate.ts",
+    "set-webhook": "tsx --env-file=.env.local scripts/set-webhook.ts",
+    "stage": "tsx --env-file=.env.local scripts/stage.ts",
+    "preview": "tsx --env-file=.env.local scripts/preview.ts"
+  },
+  "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
+    "@google/genai": "^3.8.0",
+    "@grammyjs/auto-retry": "^2.0.2",
+    "@neondatabase/serverless": "^1.2.2",
+    "@vercel/functions": "^3.12.2",
+    "grammy": "^1.48.0",
+    "opusscript": "^0.1.1",
+    "ts-fsrs": "^6.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9",
+    "vitest": "^5.1.2"
+  }
+}
