@@ -244,6 +244,9 @@ describe('the four parts of the day', () => {
     await bot.handleUpdate(callback('open:evening'));
     expect(gemini.speakDialogue).toHaveBeenCalledWith(lessonFor(day).listening.turns, expect.any(String), 'sluchanie');
     expect(sent('sendPoll')).toHaveLength(1);
+    // The transcript button sits right under the player.
+    const player = sent('sendVoice')[0]!.payload;
+    expect(player.reply_markup.inline_keyboard[0][0].callback_data).toBe(`transcript:${day}`);
     expect(state.users.get(USER.id).pending).toEqual({ day, taskId: 'speaking' });
     calls = [];
     await bot.handleUpdate(callback(`transcript:${day}`));
