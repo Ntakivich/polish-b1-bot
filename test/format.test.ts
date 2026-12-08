@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countWords, feedbackMessage, highlight, readingMessage, taskMessage, underline, wordsMessage } from '../src/format.js';
+import { countWords, feedbackMessage, highlight, READ_ALONG, readingMessage, taskMessage, underline, wordsMessage } from '../src/format.js';
 import type { Feedback } from '../src/review.js';
 import { splitMessage } from '../src/stages.js';
 import { lessonFor } from './fixtures.js';
@@ -45,6 +45,17 @@ describe('messages', () => {
     const html = wordsMessage(lessonFor('2026-12-08'));
     expect(html).toContain('<b>1. wynajmować</b>');
     expect(html).toContain('<i>rekcja:</i> wynajmować + B. (co?)');
+  });
+
+  it('puts the read-along tip before the text, so the recording is started first', () => {
+    const lesson = lessonFor('2026-12-08');
+    const words = wordsMessage(lesson);
+    expect(words.indexOf(READ_ALONG)).toBeGreaterThan(0);
+    expect(words.indexOf(READ_ALONG)).toBeLessThan(words.indexOf('<b>1. '));
+    const reading = readingMessage(lesson);
+    const firstLine = 'Anna ';
+    expect(reading.indexOf(READ_ALONG)).toBeGreaterThan(0);
+    expect(reading.indexOf(READ_ALONG)).toBeLessThan(reading.indexOf(firstLine));
   });
 
   it('highlights the day words in the reading text', () => {

@@ -39,9 +39,12 @@ export function countWords(text: string): number {
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const points = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(1).replace('.', ','));
 
-/** The read-along tip: reading and listening at the same time is how words stick best. */
+/**
+ * The read-along tip, shown at the top of a message (before reading it, not after):
+ * reading and listening at the same time is how words stick best.
+ */
 export const READ_ALONG =
-  '🦜 <b>Pod spodem jest nagranie.</b> Włącz je i czytaj razem z lektorem — na głos albo szeptem. Słyszysz, widzisz i mówisz jednocześnie, więc słowa i wymowa zostają w głowie dużo lepiej.';
+  '🦜 <b>Zanim zaczniesz czytać, włącz nagranie pod tą wiadomością</b> i czytaj razem z lektorem — na głos albo szeptem. Słyszysz, widzisz i mówisz jednocześnie, więc słowa i wymowa zostają w głowie dużo lepiej.';
 
 const LATER = '🐌 Nie masz teraz czasu? Nic nie szkodzi — odpowiedz później, choćby wieczorem.';
 
@@ -60,9 +63,10 @@ export function wordsMessage(lesson: Lesson): string {
   });
   return [
     `🐓 <b>Dzień dobry!</b> Dzisiaj: <b>${esc(lesson.title)}</b>\n<i>${esc(lesson.theme.block)} · ${esc(lesson.theme.topic)}</i>`,
+    `${READ_ALONG} Powtarzaj każde słowo i każde zdanie za lektorem.`,
     '<b>Słowa dnia</b>',
     ...cards,
-    `${READ_ALONG}\nPowtarzaj każde słowo i każde zdanie za lektorem. Po południu przeczytasz tekst z tymi słowami.`,
+    '<i>Po południu przeczytasz tekst z tymi słowami.</i>',
   ].join('\n\n');
 }
 
@@ -96,8 +100,9 @@ export function newsMessage(d: NewsDigest, humanDay: string): string {
   const outlets = [...new Set(d.items.flatMap((it) => it.sources.map((s) => s.name)))];
   return [
     `🐙 <b>Wiadomości ze świata</b> · ${esc(humanDay)}\n<i>Pięć najważniejszych tematów dnia, prostym językiem — i słówka do każdego.</i>`,
+    READ_ALONG,
     ...items,
-    `${READ_ALONG}\n<i>Na podstawie: ${esc(outlets.join(', '))}.</i>`,
+    `<i>Na podstawie: ${esc(outlets.join(', '))}.</i>`,
   ].join('\n\n');
 }
 
@@ -121,7 +126,7 @@ export function readingMessage(lesson: Lesson): string {
     .split(/\n\s*\n/)
     .map((p) => highlight(esc(p.trim()), forms))
     .join('\n\n');
-  return `🐛 <b>Czytanie: ${esc(r.title)}</b>\n<i>${READING_INSTRUCTIONS.choice}</i>\n\n${text}\n\n${READ_ALONG}\nNajpierw przeczytaj tekst razem z nagraniem, potem odpowiedz na pytania.`;
+  return `🐛 <b>Czytanie: ${esc(r.title)}</b>\n<i>${READING_INSTRUCTIONS.choice}</i>\n\n${READ_ALONG} Potem odpowiedz na pytania pod tekstem.\n\n${text}`;
 }
 
 export function readingQuizIntro(n: number): string {
@@ -161,7 +166,7 @@ export function listeningMessage(lesson: Lesson): string {
     `🦇 <b>Słuchanie: ${esc(l.title)}</b>\n<i>${esc(f.instruction)}</i>\n\n${esc(l.intro)}\n\n` +
     'Jak pracować z nagraniem:\n' +
     '1. Posłuchaj bez tekstu, jak na egzaminie (tam słyszysz je zwykle dwa razy), i odpowiedz na pytania.\n' +
-    '2. Coś było niejasne? Otwórz transkrypcję i przesłuchaj nagranie jeszcze raz, czytając razem z lektorem.\n' +
+    '2. Coś było niejasne? Pod nagraniem jest przycisk „Pokaż transkrypcję” — otwórz ją i przesłuchaj nagranie jeszcze raz, czytając razem z lektorem.\n' +
     '3. Na koniec posłuchaj jeszcze raz bez tekstu — zobaczysz, ile więcej rozumiesz.'
   );
 }

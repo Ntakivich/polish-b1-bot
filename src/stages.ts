@@ -338,16 +338,19 @@ export async function sendReading(api: Api, user: User, lesson: Lesson) {
 
 export async function sendEvening(api: Api, user: User, lesson: Lesson) {
   await sendHtml(api, user.id, listeningMessage(lesson));
-  const ok = await sendClip(api, user.id, `${lesson.day}:listening`, () =>
-    speakDialogue(lesson.listening.turns, STYLE.dialogue, 'sluchanie'),
+  // The transcript button sits right under the player, so it is easy to find for the second listen.
+  const transcript = new InlineKeyboard().text('🦜 Pokaż transkrypcję', `transcript:${lesson.day}`);
+  const ok = await sendClip(
+    api,
+    user.id,
+    `${lesson.day}:listening`,
+    () => speakDialogue(lesson.listening.turns, STYLE.dialogue, 'sluchanie'),
+    { caption: 'Najpierw bez tekstu. Potem transkrypcja 🦜 i słuchamy razem.', reply_markup: transcript },
   );
   if (!ok) {
-    await sendHtml(api, user.id, '👾 Nie udało się przygotować nagrania. Przeczytaj transkrypcję i odpowiedz na pytania.');
+    await sendHtml(api, user.id, '👾 Nie udało się przygotować nagrania. Przeczytaj transkrypcję i odpowiedz na pytania.', transcript);
   }
   if (lesson.listening.quiz.length) await sendQuiz(api, user, lesson.day, 'listening', lesson.listening.quiz);
-  await api.sendMessage(user.id, 'Coś było niejasne? Otwórz transkrypcję i przesłuchaj nagranie razem z nią.', {
-    reply_markup: new InlineKeyboard().text('🦜 Pokaż transkrypcję', `transcript:${lesson.day}`),
-  });
   await offerStageTask(api, user, lesson, 'evening');
 }
 
