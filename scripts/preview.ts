@@ -20,7 +20,7 @@ const out = (name: string, data: string | Uint8Array) => writeFileSync(new URL(n
 const plain = (html: string) => html.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 console.time('lesson');
-const lesson = await generateLesson(day, { usedWords: [], recent: [] });
+const lesson = await generateLesson(day, { history: { usedWords: [], recent: [] } });
 console.timeEnd('lesson');
 out('lesson.json', JSON.stringify(lesson, null, 2));
 const quiz = (title: string, items: typeof lesson.reading.quiz) =>
@@ -46,7 +46,7 @@ try {
   console.time('news');
   const digest = await generateDigest(day);
   console.timeEnd('news');
-  out('news.txt', plain(newsMessage(digest, humanDay(day))) + `\n\n💬 ${digest.question}`);
+  out('news.txt', plain(newsMessage(digest, humanDay(day))));
   console.log(`✅ news: ${digest.items.map((i) => i.title).join(' | ')}`);
 } catch (error) {
   console.error('❌ news failed', error);

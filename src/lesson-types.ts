@@ -19,6 +19,9 @@ export type WordCard = {
   tip: string;
 };
 
+/** A grammar example: the form the rule is about (bolded) and why it is that form. */
+export type GrammarExample = { sentence: string; form: string; why: string };
+
 /** A closed question, sent as a Telegram quiz poll and checked instantly. */
 export type QuizItem = {
   id: string;
@@ -58,8 +61,10 @@ export type Lesson = {
     id: string;
     title: string;
     rule: string;
-    /** Fresh examples on today's topic (the stored examples follow them). */
+    /** Example sentences: today's explained ones, or the stored examples of the rule. */
     examples: string[];
+    /** Examples on today's topic, each with why it is that form (lessons from before 2026-12-22 have none). */
+    explained?: GrammarExample[];
     /** Exam-style closed items (grammar tasks I, II, III, VII, VIII). */
     task: GrammarTaskType;
     quiz: QuizItem[];

@@ -31,8 +31,11 @@ vi.mock('../src/db.js', () => ({
   setStatus: async (id: number, status: string) => void (state.users.get(id).status = status),
   setPending: async (id: number, pending: unknown) => void (state.users.get(id).pending = pending),
   useCheck: async () => true,
-  usersAwaiting: async (day: string, stage: string) =>
-    [...state.users.values()].filter((u) => u.status === 'active' && !state.deliveries.has(`${u.id}|${day}|${stage}`)).map((u) => ({ ...u })),
+  usersMissing: async (day: string, stages: string[]) =>
+    [...state.users.values()]
+      .filter((u) => u.status === 'active')
+      .map((u) => ({ user: { ...u }, missing: stages.filter((st) => !state.deliveries.has(`${u.id}|${day}|${st}`)) }))
+      .filter((r) => r.missing.length),
   pauseInactiveUsers: async () => [],
   claimDelivery: async (id: number, day: string, stage: string) => {
     const key = `${id}|${day}|${stage}`;
@@ -43,6 +46,12 @@ vi.mock('../src/db.js', () => ({
   hasDelivery: async (id: number, day: string, stage: string) => state.deliveries.has(`${id}|${day}|${stage}`),
   saveTaskMessage: async (id: number, messageId: number, day: string, taskId: string) =>
     void state.taskMessages.set(`${id}|${messageId}`, { day, taskId }),
+  taskMessageId: async (id: number, day: string, taskId: string) => {
+    const ids = [...state.taskMessages.entries()]
+      .filter(([k, v]) => k.startsWith(`${id}|`) && v.day === day && v.taskId === taskId)
+      .map(([k]) => Number(k.split('|')[1]));
+    return ids.length ? Math.max(...ids) : null;
+  },
   taskForMessage: async (id: number, messageId: number) => state.taskMessages.get(`${id}|${messageId}`) ?? null,
   doneTasks: async (id: number, day: string) =>
     new Set(state.answers.filter((a) => a.userId === id && a.day === day && !['chat', 'news'].includes(a.task)).map((a) => a.task)),
@@ -70,6 +79,12 @@ vi.mock('../src/db.js', () => ({
       .filter(([k, c]) => k.startsWith(`${userId}|`) && c.dueAt <= now)
       .slice(0, limit)
       .map(([, c]) => c),
+  postponeCards: async (userId: number, words: string[], now: Date, until: Date) => {
+    for (const w of words) {
+      const c = state.cards.get(`${userId}|${w}`);
+      if (c && c.dueAt <= now) c.dueAt = until;
+    }
+  },
   getCard: async (userId: number, word: string) => state.cards.get(`${userId}|${word}`) ?? null,
   updateCard: async (userId: number, word: string, card: any, dueAt: Date, rating: number) => {
     Object.assign(state.cards.get(`${userId}|${word}`), { card: JSON.parse(JSON.stringify(card)), dueAt });
@@ -212,21 +227,25 @@ describe('the four parts of the day', () => {
     expect(sent('sendVoice').at(-1)!.payload.voice).toBe(state.media.get(`${day}:words`));
   });
 
-  it('reading: text, quiz polls that report answers, then the first written task', async () => {
+  it('reading: text, quiz polls that report answers, then both written tasks at once', async () => {
     const bot = await makeBot();
     await bot.handleUpdate(callback('open:reading'));
     const polls = sent('sendPoll');
     expect(polls).toHaveLength(4); // 2 reading + 2 grammar
     expect(polls[0]!.payload).toMatchObject({ type: 'quiz', is_anonymous: false, correct_option_ids: [0] });
-    expect(texts().some((t) => t.includes('Poprawność gramatyczna · zadanie IV'))).toBe(true);
+    const all = texts();
+    const grammar = all.findIndex((t) => t.includes('Poprawność gramatyczna · zadanie IV'));
+    const writing = all.findIndex((t) => t.includes('Pisanie · zaproszenie'));
+    expect(grammar).toBeGreaterThan(-1);
+    expect(writing).toBeGreaterThan(grammar); // shown right away, not after the grammar task
+    expect(all[writing]).toContain('Odpowiedz');
     expect(state.users.get(USER.id).pending).toEqual({ day, taskId: 'grammar' });
   });
 
-  it('news: a short digest without links, audio to read along and an opinion question', async () => {
+  it('news: a short digest without links and audio to read along, no task after it', async () => {
     news.generateDigest.mockResolvedValue({
       day,
       items: [1, 2, 3].map((i) => ({ title: `Temat ${i}`, text: 'Tekst.', glossary: [], sources: [{ name: 'BBC', url: `https://bbc.co.uk/${i}` }] })),
-      question: 'Co myślisz o tym?',
     });
     const bot = await makeBot();
     await bot.handleUpdate(callback('open:news'));
@@ -234,8 +253,7 @@ describe('the four parts of the day', () => {
     expect(digest).not.toContain('<a href');
     expect(digest).toContain('Na podstawie: BBC.');
     expect(sent('sendVoice')).toHaveLength(1);
-    expect(state.users.get(USER.id).pending).toEqual({ day, taskId: 'news' });
-    await bot.handleUpdate(callback('skipnews'));
+    expect(texts().filter((t) => !t.includes('Zbieram'))).toHaveLength(1);
     expect(state.users.get(USER.id).pending).toBeNull();
   });
 
@@ -257,8 +275,82 @@ describe('the four parts of the day', () => {
     const bot = await makeBot();
     const first = await runScheduledStage(bot.api, 'reading', Date.now() + 60_000);
     const second = await runScheduledStage(bot.api, 'reading', Date.now() + 60_000);
-    expect(first.sent).toBe(1);
+    expect(first.sent).toBe(2); // the missed morning, then the reading
     expect(second.sent).toBe(0);
+  });
+});
+
+describe('missed parts of the day', () => {
+  const digest = () => ({
+    day,
+    items: [1, 2, 3].map((i) => ({ title: `Temat ${i}`, text: 'Tekst.', glossary: [], sources: [{ name: 'BBC', url: `https://bbc.co.uk/${i}` }] })),
+  });
+
+  it('a later run sends a part an earlier run missed, in the order of the day', async () => {
+    news.generateDigest.mockResolvedValue(digest());
+    const bot = await makeBot();
+    const report = await runScheduledStage(bot.api, 'news', Date.now() + 270_000);
+    expect(report.sent).toBe(2);
+    const all = texts();
+    expect(all.findIndex((t) => t.includes('Słowa dnia'))).toBeLessThan(all.findIndex((t) => t.includes('Wiadomości ze świata')));
+    expect(state.deliveries.has(`${USER.id}|${day}|morning`)).toBe(true);
+    expect(state.deliveries.has(`${USER.id}|${day}|reading`)).toBe(false); // not due yet
+  });
+
+  it('makes the lesson a failed morning run could not, and sends both parts', async () => {
+    state.lessons.delete(day);
+    gemini.generateJson.mockRejectedValue(new Error('quota'));
+    const bot = await makeBot();
+    const morning = await runScheduledStage(bot.api, 'morning', Date.now() + 270_000);
+    expect(morning).toMatchObject({ sent: 0, missing: ['lesson'] });
+    expect(state.deliveries.has(`${USER.id}|${day}|morning`)).toBe(false);
+
+    // By the afternoon the lesson exists (e.g. generated by /dzis): reading sends the morning too.
+    state.lessons.set(day, lessonFor(day));
+    state.news.set(day, digest());
+    calls = [];
+    const reading = await runScheduledStage(bot.api, 'reading', Date.now() + 270_000);
+    expect(reading.sent).toBe(3);
+    expect(texts()[0]).toContain('Słowa dnia');
+    gemini.generateJson.mockReset();
+  });
+
+  it('the own part goes first; an earlier part waits if there is no time to make its content', async () => {
+    const bot = await makeBot();
+    // The news is missing and only 60 s are left: no generation, only the morning and reading.
+    const report = await runScheduledStage(bot.api, 'reading', Date.now() + 60_000);
+    expect(news.generateDigest).not.toHaveBeenCalled();
+    expect(report).toMatchObject({ sent: 2, missing: ['news'] });
+
+    // The late catch-up run has time: it makes the news and sends it and the evening.
+    news.generateDigest.mockResolvedValue(digest());
+    const late = await runScheduledStage(bot.api, 'catchup', Date.now() + 270_000);
+    expect(late.sent).toBe(2);
+    expect(state.deliveries.has(`${USER.id}|${day}|news`)).toBe(true);
+    expect(state.deliveries.has(`${USER.id}|${day}|evening`)).toBe(true);
+  });
+
+  it('stops at the time limit and leaves the rest to the next run', async () => {
+    const bot = await makeBot();
+    const report = await runScheduledStage(bot.api, 'reading', Date.now() - 1);
+    expect(report.sent).toBe(0);
+    expect(report.skipped).toBe(2);
+    expect(state.deliveries.size).toBe(0);
+  });
+
+  it('prepare makes tomorrow’s lesson ahead of time', async () => {
+    const tomorrow = addDays(day, 1);
+    const bot = await makeBot();
+    gemini.generateJson.mockRejectedValue(new Error('quota'));
+    expect((await runScheduledStage(bot.api, 'prepare', Date.now() + 270_000)).prepared).toBe(false);
+    expect(gemini.generateJson).toHaveBeenCalled();
+    gemini.generateJson.mockReset();
+
+    state.lessons.set(tomorrow, lessonFor(tomorrow)); // already there: nothing to do
+    const report = await runScheduledStage(bot.api, 'prepare', Date.now() + 270_000);
+    expect(report).toMatchObject({ prepared: true, sent: 0 });
+    expect(gemini.generateJson).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -365,11 +457,14 @@ describe('task queue', () => {
     expect(state.answers.at(-1)).toMatchObject({ task: 'speaking' });
     expect(state.users.get(USER.id).pending).toEqual({ day, taskId: 'grammar' });
 
-    // Skip grammar → writing comes next.
+    // Skip grammar → writing comes next: it is already on screen, so the bot points at it.
+    const writingMsg = [...state.taskMessages.entries()].find(([, v]) => v.taskId === 'writing')![0].split('|')[1];
     calls = [];
     await bot.handleUpdate(callback(`skip:${day}:grammar`));
     expect(state.answers.at(-1)).toMatchObject({ task: 'grammar', kind: 'skip' });
-    expect(texts()[0]).toContain('Pisanie');
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain('Teraz zadanie „Pisanie · zaproszenie”');
+    expect(sent('sendMessage')[0]!.payload.reply_parameters.message_id).toBe(Number(writingMsg));
     expect(state.users.get(USER.id).pending).toEqual({ day, taskId: 'writing' });
 
     // Skipping the last task ends the day with a summary.
@@ -413,6 +508,8 @@ describe('spaced repetition', () => {
     expect(polls.length).toBe(8);
     const [pollId, poll] = [...state.polls.entries()][0]!;
     expect(poll.kind).toBe('review');
+    // Asked words wait until tomorrow if not answered, so other words get their turn.
+    for (const c of state.cards.values()) expect(c.dueAt.getTime()).toBeGreaterThan(Date.now() + 19 * 3600_000);
 
     await bot.handleUpdate(pollAnswer(pollId, poll.correct[0]));
     expect(state.reviews).toEqual([{ userId: USER.id, word: poll.ref, rating: 3 }]); // Rating.Good

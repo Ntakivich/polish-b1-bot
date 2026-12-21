@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { newsTask, normaliseFeedback } from '../src/review.js';
+import { normaliseFeedback } from '../src/review.js';
 import { buildReviewQuiz } from '../src/srs.js';
 import { lessonFor } from './fixtures.js';
 
@@ -48,12 +48,6 @@ describe('normaliseFeedback', () => {
     expect(fb.rubric.map((r) => r.points)).toEqual([5, 3.5, 0]);
     expect(fb.score).toBeCloseTo(8.5 / 15);
     expect(fb.transcript).toBe('tekst');
-  });
-
-  it('uses the speaking rubric for the news opinion', () => {
-    const fb = normaliseFeedback(raw({ rubric: [] }), newsTask('Co myślisz?'), { kind: 'voice', data: new Uint8Array(), mimeType: 'audio/ogg' });
-    expect(fb.rubric).toHaveLength(4);
-    expect(fb.score).toBe(0);
   });
 
   it('does not score unreadable answers and drops no-op corrections', () => {

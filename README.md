@@ -4,16 +4,16 @@ A Telegram bot that prepares adults for the Polish state certificate exam at lev
 
 | When (Warsaw) | What arrives | What the learner does |
 |---|---|---|
-| 🐓 ~07:00 | **8 new B1 words** with Polish definitions, forms or aspect pairs, case government, collocations and examples, plus a voice clip. **Grammar of the day** (rule and examples). **Spaced-repetition review** as quiz polls. | listens, repeats, answers the polls |
-| 🐙 ~12:00 | **Top 5 world news stories**, each in 2–3 short B1 sentences with a 3–5 word glossary (no links; only the outlets are named) and an audio version to read along with. One **opinion question**. | answers by voice or text and gets a speaking-style assessment |
-| 🐛 ~15:00 | **Reading text** (230–320 words) that uses the day's words, with read-along audio. Exam-style **reading** and **grammar** quiz polls. A written **grammar task** (exam tasks IV/V/VI). A **writing task** in an official text form, alternating between the short (25–50 words) and long (150–175 words) format. | answers the polls, then writes by text, voice or a photo of handwriting |
+| 🐓 ~07:00 | **8 new B1 words** with Polish definitions, forms or aspect pairs, case government, collocations and examples, plus a voice clip. **Grammar of the day**: the stored rule, then 6 examples on the day's topic, each with the key form in bold and why it is that form (one shows a contrast or exception). **Spaced-repetition review** as quiz polls: up to 12 due words, taken in turn from different past lessons; a word left unanswered waits until the next day so others get their turn. | listens, repeats, answers the polls |
+| 🐙 ~12:00 | **Top 5 world news stories**, each in 2–3 short B1 sentences with a 3–5 word glossary (no links; only the outlets are named) and an audio version to read along with. | reads along with the narrator |
+| 🐛 ~15:00 | **Reading text** (230–320 words) that uses the day's words, with read-along audio. Exam-style **reading** and **grammar** quiz polls. A written **grammar task** (exam tasks IV/V/VI) and, right under it, a **writing task** in an official text form, alternating between the short (25–50 words) and long (150–175 words) format. | answers the polls, then writes by text, voice or a photo of handwriting |
 | 🦇 ~19:00 | **Listening** recording (dialogue, interview, announcement, or four people giving opinions) synthesized with several voices, exam-style questions, and a transcript button for a second listen with the text. A **speaking task** (monologue, role-play or opinion). | answers the polls, records a voice answer |
 
 **Read along with the narrator.** Every text, word list and news digest comes with a recording, and the bot keeps asking the learner to play it and read the text aloud *with* the narrator (shadowing): it trains pronunciation, rhythm and memory at once. For listening the advice is: listen once without the text, answer, then open the transcript and listen again while reading.
 
 **No time? Do it later.** Tasks don't expire with the next message. The bot says so with each task: the learner can answer later or do everything in the evening.
-- Tasks run in order (grammar → writing → speaking). A task that arrives while an earlier one is still open waits in line and doesn't take its place.
-- Replying (Telegram *Reply*) to a task message answers that task, whatever is open; this also works for yesterday's tasks and the news question.
+- Tasks run in order (grammar → writing → speaking), but all tasks of a part are shown at once: the writing task comes right under the grammar task. A task that arrives while an earlier one is still open waits in line and doesn't take its place; when its turn comes, the bot points at the message it is in instead of sending it again.
+- Replying (Telegram *Reply*) to a task message answers that task, whatever is open; this also works for yesterday's tasks.
 - *Pomiń* skips a task; *Dalej 🐾* after the feedback opens the next one.
 
 **Daily summary.** After the last task (or with `/podsumowanie`, or the next morning if the day wasn't finished) a short coach note: what went well, what to watch with examples from the learner's own mistakes, and an encouraging send-off that fits the day. The numbers are computed in code; the model only writes the words.
@@ -46,6 +46,7 @@ Sources were read and checked in December 2026:
   - Passive voice, participles and *-no/-to* forms are B2 and left out.
   - Each point is practised in the format of one exam grammar task.
   - Rules are stored in [src/content/grammar.ts](src/content/grammar.ts) and are never invented by the model.
+  - The model writes the day's examples and the short "why" under each one, from the stored rule only. These explanations are not machine-checked the way quiz keys are.
 - **Instructions.** Exercise instructions use the wording of the official papers ("Proszę podkreślić poprawne formy…", "TAK – gdy zdanie jest zgodne z tekstem…") and live in [src/content/exam.ts](src/content/exam.ts).
 - **Upcoming change.** A draft regulation (13.11.2026) would merge reading and grammar for B1 from **2028**; 2027 keeps the current format. The exam parts are therefore data, not code.
 
@@ -54,7 +55,7 @@ Sources were read and checked in December 2026:
 - **Curriculum as data, the LLM only writes around it.** Topics, grammar rules, task formats and rubrics are fixed. Gemini picks words for the topic and writes the texts and exercises.
 - **Every closed question is double-checked.** A separate model call answers all quiz items **blind**, without the key. Items where it disagrees are dropped, and if too many fail the lesson is regenerated. Wrong answer keys are the most common defect of generated exercises.
 - **One shared lesson per day, personal review.**
-  - The lesson is generated once (the evening before) and every TTS clip is uploaded once, then reused via Telegram `file_id`.
+  - The lesson is generated once (the evening before, see the schedule below) and every TTS clip is uploaded once, then reused via Telegram `file_id`.
   - Personalisation comes from **FSRS-7 spaced repetition** (ts-fsrs v6): every taught word becomes a card for each learner, and poll answers reschedule it (correct → Good, wrong → Again, back the next day).
 - **Pedagogy.**
   - 8 new words a day, in context and themed.
@@ -76,7 +77,12 @@ Sources were read and checked in December 2026:
 
 - **TypeScript + [grammY](https://grammy.dev)** on **Vercel** (Hobby, free):
   - webhook `/api/telegram`: replies 200 at once, does the Gemini work in `waitUntil`, and deduplicates redeliveries by `update_id`;
-  - 4 daily Vercel Cron jobs (one per part of the day). On Hobby a job fires within its scheduled hour;
+  - 6 daily Vercel Cron jobs (Hobby allows each to run once a day, at some point within its scheduled hour):
+    - one per part of the day (morning, news, reading, evening). Each run also sends the parts of the day a learner is still missing, so a run that failed or ran out of time (a slow or failed Gemini call) is made up by the next one;
+    - `prepare` (~17:00) makes tomorrow's lesson in its own function call; the evening and `catchup` runs try again if it failed;
+    - `catchup` (~21:00) sends whatever is still missing today.
+
+    A run first makes its own content (the lesson or the news), then content for an earlier missed part only if at least 200 s of its time are left. It stops before the time limit and leaves the rest to the next run;
   - function limit 300 s.
 - **Neon Postgres** (free) over the HTTP driver.
 - **Gemini API** via `@google/genai` v3, pinned to `apiVersion: 'v1beta'`, which TTS needs.
@@ -114,7 +120,7 @@ Gemini 4 Hydrogen comes first everywhere; the older models are fallbacks. The bl
    ```
 7. **Share** `t.me/<your_bot>?start=<INVITE_CODE>` with your friends.
 
-Local development without Vercel: `npm run dev` uses long polling and removes the webhook; run `set-webhook` again afterwards. `npm run stage -- morning|news|reading|evening` runs one cron stage by hand.
+Local development without Vercel: `npm run dev` uses long polling and removes the webhook; run `set-webhook` again afterwards. `npm run stage -- morning|news|reading|evening|catchup|prepare` runs one cron job by hand.
 
 ## Costs and limits
 
@@ -129,7 +135,7 @@ Local development without Vercel: `npm run dev` uses long polling and removes th
 
 ```
 api/telegram.ts          webhook (Vercel function)
-api/cron/*.ts            morning · news · reading · evening
+api/cron/*.ts            morning · news · reading · evening · prepare · catchup
 src/content/topics.ts    official topic catalogue (Katalog B) and the daily cycle
 src/content/grammar.ts   B1 grammar syllabus with stored rules
 src/content/exam.ts      exam parts, official instructions, writing/speaking forms, rubrics

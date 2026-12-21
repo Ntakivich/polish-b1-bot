@@ -77,10 +77,15 @@ export function wordsScript(lesson: Lesson): string {
 
 export function grammarMessage(lesson: Lesson): string {
   const g = lesson.grammar;
+  const examples = g.explained?.length
+    ? `<b>Przykłady — i dlaczego właśnie tak</b>\n\n${g.explained
+        .map((e) => `▸ ${e.form ? highlight(esc(e.sentence), [e.form]) : esc(e.sentence)}\n<i>${esc(e.why)}</i>`)
+        .join('\n\n')}`
+    : `<b>Przykłady</b>\n${g.examples.map((e) => `▸ ${esc(e)}`).join('\n')}`;
   return [
     `🦉 <b>Gramatyka dnia: ${esc(g.title)}</b>`,
     g.rule, // stored HTML from our own syllabus
-    `<b>Przykłady</b>\n${g.examples.map((e) => `▸ ${esc(e)}`).join('\n')}`,
+    examples,
     '<i>Ćwiczenia z tej gramatyki dostaniesz po południu, razem z tekstem. Jeśli w ciągu dnia nie masz czasu — wszystko możesz zrobić wieczorem, zadania poczekają.</i>',
   ].join('\n\n');
 }
@@ -108,13 +113,6 @@ export function newsMessage(d: NewsDigest, humanDay: string): string {
 
 export function newsScript(d: NewsDigest): string {
   return d.items.map((it, i) => `Wiadomość ${i + 1}. ${it.title}. <short pause> ${it.text}`).join(' <long pause>\n');
-}
-
-export function newsQuestionMessage(question: string): string {
-  return (
-    `<b>Pytanie do dyskusji</b>\n${esc(question)}\n\n` +
-    '<i>Odpowiedz głosówką (1–2 minuty) albo napisz kilka zdań — sprawdzę Twoją wypowiedź jak na egzaminie. Możesz też odpowiedzieć później: przesuń tę wiadomość w lewo (Odpowiedz) i nagraj odpowiedź.</i>'
-  );
 }
 
 // ---- afternoon reading -----------------------------------------------------
@@ -154,7 +152,12 @@ export function taskMessage(task: OpenTask, note?: string): string {
 
 /** Shown under a task that arrives while an earlier one is still open. */
 export function queuedNote(openTitle: string): string {
-  return `🐢 <i>Najpierw kończymy zadanie „${esc(openTitle)}”, to przyjdzie zaraz po nim. Chcesz zrobić je od razu? Przesuń tę wiadomość w lewo (Odpowiedz) i wyślij odpowiedź.</i>`;
+  return `🐢 <i>To zadanie jest następne po „${esc(openTitle)}”. Chcesz zrobić je od razu? Przesuń tę wiadomość w lewo (Odpowiedz) i wyślij odpowiedź.</i>`;
+}
+
+/** Sent as a reply to a task shown earlier, when it becomes the open one. */
+export function nowOpenNote(title: string): string {
+  return `🐾 Teraz zadanie „${esc(title)}” — to powyżej. Po prostu wyślij odpowiedź.`;
 }
 
 // ---- evening listening -----------------------------------------------------

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countWords, feedbackMessage, highlight, READ_ALONG, readingMessage, taskMessage, underline, wordsMessage } from '../src/format.js';
+import { countWords, feedbackMessage, grammarMessage, highlight, READ_ALONG, readingMessage, taskMessage, underline, wordsMessage } from '../src/format.js';
 import type { Feedback } from '../src/review.js';
 import { splitMessage } from '../src/stages.js';
 import { lessonFor } from './fixtures.js';
@@ -62,6 +62,20 @@ describe('messages', () => {
     const html = readingMessage(lessonFor('2026-12-08'));
     expect(html).toContain('<b>wynajmuje</b>');
     expect(html).toContain('<b>Czynszu</b>');
+  });
+
+  it('explains each grammar example: the form in bold and why it is that form', () => {
+    const lesson = lessonFor('2026-12-22');
+    lesson.grammar.explained = [
+      { sentence: 'Nie kupiłem biletu.', form: 'biletu', why: 'kupić bilet (co?), ale: nie kupić biletu (czego?) <dopełniacz>' },
+      { sentence: 'Pomagam mamie.', form: '', why: 'celownik się nie zmienia' },
+    ];
+    const msg = grammarMessage(lesson);
+    expect(msg).toContain('Przykłady — i dlaczego właśnie tak');
+    expect(msg).toContain('▸ Nie kupiłem <b>biletu</b>.\n<i>kupić bilet (co?), ale: nie kupić biletu (czego?) &lt;dopełniacz&gt;</i>');
+    expect(msg).toContain('▸ Pomagam mamie.\n<i>celownik się nie zmienia</i>');
+    // Lessons made before the change still show their plain examples.
+    expect(grammarMessage(lessonFor('2026-12-20'))).toContain('<b>Przykłady</b>\n▸ Nie mam czasu.');
   });
 
   it('counts words', () => {
