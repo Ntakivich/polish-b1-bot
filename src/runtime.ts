@@ -1,8 +1,8 @@
 import type { Update } from 'grammy/types';
 import { createBot } from './bot.js';
 import { config } from './config.js';
-import { claimUpdate, type Stage } from './db.js';
-import { runScheduledStage } from './stages.js';
+import { claimUpdate } from './db.js';
+import { runScheduledStage, type CronRun } from './stages.js';
 
 // One bot instance per warm function instance.
 let bot: ReturnType<typeof createBot> | undefined;
@@ -26,12 +26,12 @@ export async function processUpdate(update: Update) {
 /** Vercel allows 300 s per function; keep a margin for the last message. */
 const BUDGET_MS = 270_000;
 
-export async function handleCron(request: Request, stage: Stage): Promise<Response> {
+export async function handleCron(request: Request, run: CronRun): Promise<Response> {
   if (request.headers.get('authorization') !== `Bearer ${config.cronSecret}`) {
     return new Response('unauthorized', { status: 401 });
   }
   const started = Date.now();
-  const report = await runScheduledStage((await getBot()).api, stage, started + BUDGET_MS);
+  const report = await runScheduledStage((await getBot()).api, run, started + BUDGET_MS);
   console.log('cron done', { ...report, ms: Date.now() - started });
   return Response.json(report);
 }

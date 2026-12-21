@@ -28,7 +28,7 @@ import {
 import { chatMessage, esc, feedbackMessage, progressMessage, TEXT, transcriptMessage, type PartStat } from './format.js';
 import { addDays, ensureLesson, findTask, today } from './lesson.js';
 import type { Lesson, OpenTask } from './lesson-types.js';
-import { explainFeedback, newsTask, reviewAnswer, type Feedback, type Incoming } from './review.js';
+import { explainFeedback, reviewAnswer, type Feedback, type Incoming } from './review.js';
 import { rateCard } from './srs.js';
 import {
   advanceTask,
@@ -105,10 +105,6 @@ type Raw =
 type Target = { task: OpenTask; lesson: Lesson | null; day: string; viaReply: boolean };
 
 async function resolveTask(ref: { day: string; taskId: string }, viaReply: boolean): Promise<Target | null> {
-  if (ref.taskId === 'news') {
-    const news = await getNews(ref.day);
-    return news?.question ? { task: newsTask(news.question), lesson: await getLesson(ref.day), day: ref.day, viaReply } : null;
-  }
   const lesson = await getLesson(ref.day);
   const task = lesson ? findTask(lesson, ref.taskId) : undefined;
   return task && lesson ? { task, lesson, day: ref.day, viaReply } : null;
@@ -174,16 +170,15 @@ async function handleMessage(ctx: Ctx, user: User, raw: Raw) {
           answerText: fb.transcript,
           feedback: fb,
         });
-        const isNews = pending.task.id === 'news';
         // A task answered by replying becomes the open one, unless an earlier task is still waiting.
-        if (pending.viaReply && user.pending?.taskId !== pending.task.id && (isNews ? !user.pending : await canActivate(user))) {
+        if (pending.viaReply && user.pending?.taskId !== pending.task.id && (await canActivate(user))) {
           await setPending(user.id, { day: pending.day, taskId: pending.task.id });
         }
-        const nextOpen = pending.lesson && !isNews ? await nextOpenTask(pending.lesson, user.id) : null;
+        const nextOpen = pending.lesson ? await nextOpenTask(pending.lesson, user.id) : null;
         let text = feedbackMessage(fb, incoming.kind, pending.task);
         if (pending.task.voice && incoming.kind !== 'voice') text += `\n\n${TEXT.speakingByText}`;
         text += `\n\n${TEXT.skipHint}`;
-        const next = isNews ? null : { day: pending.day, taskId: pending.task.id, last: !nextOpen };
+        const next = { day: pending.day, taskId: pending.task.id, last: !nextOpen };
         await ctx.reply(text, { parse_mode: 'HTML', reply_markup: feedbackKeyboard(answerId, fb, next), reply_parameters: replyTo, link_preview_options: { is_disabled: true } });
         return;
       }
@@ -339,6 +334,7 @@ export function createBot() {
     await advanceTask(ctx.api, ctx.user!, ctx.match[2]!, ctx.match[3]!, ctx.match[1] === 'skip');
   });
 
+  // "Pomiń" under the old opinion question after the news (no longer sent): just clear it.
   pm.callbackQuery('skipnews', async (ctx) => {
     await ctx.answerCallbackQuery({ text: '🐌 OK' });
     await ctx.editMessageReplyMarkup().catch(() => {});

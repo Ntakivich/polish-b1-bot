@@ -17,7 +17,9 @@ import {
   saveTaskMessage,
   setPending,
   setStatus,
-  usersAwaiting,
+  STAGES,
+  taskMessageId,
+  usersMissing,
   type Pending,
   type PollKind,
   type Stage,
@@ -28,8 +30,8 @@ import {
   grammarQuizIntro,
   listeningMessage,
   newsMessage,
-  newsQuestionMessage,
   newsScript,
+  nowOpenNote,
   queuedNote,
   readingMessage,
   readingQuizIntro,
@@ -44,7 +46,7 @@ import { speak, speakDialogue } from './gemini.js';
 import { addDays, ensureLesson, findTask, today } from './lesson.js';
 import { TASKS_BY_STAGE, type Lesson, type OpenTask, type QuizItem } from './lesson-types.js';
 import { generateDigest, type NewsDigest } from './news.js';
-import { addLessonWords, dueReviewQuiz } from './srs.js';
+import { addLessonWords, dueReviewQuiz, postponeAsked } from './srs.js';
 import { daySummary } from './summary.js';
 
 // Delivery-style hints for the TTS models (sustained style; the text itself is read verbatim).
@@ -186,7 +188,7 @@ export async function nextOpenTask(lesson: Lesson, userId: number): Promise<Open
 
 /** The open lesson task that the learner's plain messages currently answer, if it is still open. */
 async function openPendingTask(pending: Pending | null, userId: number): Promise<OpenTask | null> {
-  if (!pending || pending.taskId === 'news') return null;
+  if (!pending) return null;
   const lesson = await getLesson(pending.day);
   const task = lesson && findTask(lesson, pending.taskId);
   if (!task || pending.day < addDays(today(), -1)) return null;
@@ -217,17 +219,37 @@ export async function startTask(api: Api, user: User, lesson: Lesson, taskId: st
   }
 }
 
-/** Shows the first open task of a stage, queued behind an earlier open task if there is one. */
-async function offerStageTask(api: Api, user: User, lesson: Lesson, stage: 'reading' | 'evening') {
+/**
+ * Shows all open tasks of a stage at once (the writing task right under the grammar one,
+ * not hidden until grammar is done). The first becomes the open one unless an earlier
+ * task of the day is still waiting; the others are queued and answerable by reply.
+ */
+async function offerStageTasks(api: Api, user: User, lesson: Lesson, stage: 'reading' | 'evening') {
   const done = await doneTasks(user.id, lesson.day);
-  const task = lesson.tasks.find((t) => TASKS_BY_STAGE[stage].includes(t.part) && !done.has(t.id));
-  if (!task) return;
+  const tasks = lesson.tasks.filter((t) => TASKS_BY_STAGE[stage].includes(t.part) && !done.has(t.id));
   const open = await openPendingTask(user.pending, user.id);
-  if (open && open.id !== task.id && user.pending?.day === lesson.day && stageOfTask(open) !== stage) {
-    await startTask(api, user, lesson, task.id, { activate: false, note: queuedNote(open.title) });
-  } else {
-    await startTask(api, user, lesson, task.id, { activate: true });
+  let ahead = open && user.pending?.day === lesson.day && stageOfTask(open) !== stage ? open : null;
+  for (const task of tasks) {
+    if (ahead) await startTask(api, user, lesson, task.id, { activate: false, note: queuedNote(ahead.title) });
+    else await startTask(api, user, lesson, task.id, { activate: true });
+    ahead = task;
   }
+}
+
+/** Makes a task the open one: points at its message if it was already shown, else shows it. */
+async function openTask(api: Api, user: User, lesson: Lesson, task: OpenTask) {
+  const shown = await taskMessageId(user.id, lesson.day, task.id);
+  if (!shown) {
+    await startTask(api, user, lesson, task.id, { activate: true });
+    return;
+  }
+  await setPending(user.id, { day: lesson.day, taskId: task.id });
+  user.pending = { day: lesson.day, taskId: task.id };
+  await api.sendMessage(user.id, nowOpenNote(task.title), {
+    parse_mode: 'HTML',
+    reply_parameters: { message_id: shown, allow_sending_without_reply: true },
+    reply_markup: taskKeyboard(lesson.day, task.id),
+  });
 }
 
 /** Moves on after a task (answered → “Next”, or skipped). Ends the day with a summary. */
@@ -236,7 +258,7 @@ export async function advanceTask(api: Api, user: User, day: string, taskId: str
   const lesson = await getLesson(day);
   const next = lesson ? await nextOpenTask(lesson, user.id) : null;
   if (lesson && next) {
-    await startTask(api, user, lesson, next.id, { activate: true });
+    await openTask(api, user, lesson, next);
     return;
   }
   await setPending(user.id, null);
@@ -288,6 +310,7 @@ export async function sendReviews(api: Api, user: User, lesson: Lesson | null, n
   if (!quiz.length) return 0;
   await sendHtml(api, user.id, reviewIntro(quiz.length));
   await sendQuiz(api, user, today(now), 'review', quiz);
+  await postponeAsked(user.id, quiz.map((q) => q.word), now);
   return quiz.length;
 }
 
@@ -306,14 +329,6 @@ export async function sendNews(api: Api, user: User, digest: NewsDigest) {
   await sendClip(api, user.id, `${digest.day}:news`, () => speak(newsScript(digest), STYLE.news, 'wiadomosci'), {
     caption: '🦜 Czytaj wiadomości razem z lektorem',
   });
-  if (!digest.question) return;
-  const messageId = await sendHtml(api, user.id, newsQuestionMessage(digest.question), new InlineKeyboard().text('Pomiń', 'skipnews'));
-  await saveTaskMessage(user.id, messageId, digest.day, 'news');
-  // The opinion question is optional: it never displaces an open lesson task.
-  if (!(await openPendingTask(user.pending, user.id))) {
-    await setPending(user.id, { day: digest.day, taskId: 'news' });
-    user.pending = { day: digest.day, taskId: 'news' };
-  }
 }
 
 export async function sendReading(api: Api, user: User, lesson: Lesson) {
@@ -333,7 +348,7 @@ export async function sendReading(api: Api, user: User, lesson: Lesson) {
     await sendHtml(api, user.id, grammarQuizIntro(lesson));
     await sendQuiz(api, user, lesson.day, 'grammar', lesson.grammar.quiz);
   }
-  await offerStageTask(api, user, lesson, 'reading');
+  await offerStageTasks(api, user, lesson, 'reading');
 }
 
 export async function sendEvening(api: Api, user: User, lesson: Lesson) {
@@ -351,7 +366,7 @@ export async function sendEvening(api: Api, user: User, lesson: Lesson) {
     await sendHtml(api, user.id, '👾 Nie udało się przygotować nagrania. Przeczytaj transkrypcję i odpowiedz na pytania.', transcript);
   }
   if (lesson.listening.quiz.length) await sendQuiz(api, user, lesson.day, 'listening', lesson.listening.quiz);
-  await offerStageTask(api, user, lesson, 'evening');
+  await offerStageTasks(api, user, lesson, 'evening');
 }
 
 export async function sendStage(api: Api, user: User, stage: Stage, content: { lesson?: Lesson; news?: NewsDigest }) {
@@ -366,12 +381,36 @@ export async function sendStage(api: Api, user: User, stage: Stage, content: { l
   else await sendEvening(api, user, lesson);
 }
 
-/** Cron entry point: sends `stage` to every active learner who hasn't had it today. */
-export async function runScheduledStage(api: Api, stage: Stage, deadline: number) {
-  const day = today();
-  const report = { day, stage, sent: 0, failed: 0, skipped: 0, paused: 0, summaries: 0 };
+/** What a cron job does: one part of the day, a late catch-up of all parts, or tomorrow's lesson. */
+export type CronRun = Stage | 'catchup' | 'prepare';
 
-  if (stage === 'morning') {
+/**
+ * Time a lesson generation may need (usually 1–4 minutes). Content that is not the run's
+ * own (an earlier missed part, tomorrow's lesson) is only made with this much time left,
+ * so it never cuts off today's sends: a later run makes it instead.
+ */
+const GENERATION_MS = 200_000;
+
+type Content = { lesson?: Lesson; news?: NewsDigest };
+const contentKind = (stage: Stage) => (stage === 'news' ? 'news' : 'lesson');
+
+/**
+ * Cron entry point. A run sends its part of the day to every active learner who hasn't had
+ * it, and also any earlier part of the day that is still missing: a run that failed or was
+ * cut off by the time limit (a slow generation) is made up by the next one, and the late
+ * `catchup` run sends whatever is left. Deliveries are claimed per learner and part, so
+ * runs can repeat safely.
+ */
+export async function runScheduledStage(api: Api, run: CronRun, deadline: number) {
+  const day = today();
+  const report = { day, run, sent: 0, failed: 0, skipped: 0, paused: 0, summaries: 0, missing: [] as string[], prepared: false };
+
+  if (run === 'prepare') {
+    report.prepared = await prepareLesson(addDays(day, 1), deadline);
+    return report;
+  }
+
+  if (run === 'morning') {
     await cleanupOldRows();
     for (const user of await pauseInactiveUsers(config.inactiveDaysBeforePause)) {
       report.paused++;
@@ -381,43 +420,83 @@ export async function runScheduledStage(api: Api, stage: Stage, deadline: number
     }
   }
 
-  const users = await usersAwaiting(day, stage);
-  const content: { lesson?: Lesson; news?: NewsDigest } = {};
-  if (users.length) {
+  const due = run === 'catchup' ? STAGES : STAGES.slice(0, STAGES.indexOf(run) + 1);
+  const own = run === 'news' ? 'news' : 'lesson';
+  const content: Content = {};
+  const load = async (kind: 'lesson' | 'news', generate: boolean) => {
+    if (content[kind]) return;
     try {
-      if (stage === 'news') content.news = await ensureNews(day);
-      else content.lesson = await ensureLesson(day);
+      if (kind === 'news') content.news = (generate ? await ensureNews(day) : await getNews(day)) ?? undefined;
+      else content.lesson = (generate ? await ensureLesson(day, deadline) : await getLesson(day)) ?? undefined;
     } catch (error) {
-      console.error(`${stage} content for ${day} failed`, error);
-      return { ...report, failed: users.length };
+      console.error(`${kind} content for ${day} failed`, error);
     }
-  }
+  };
 
   // Yesterday's summary for those who didn't finish the day (it goes before the new words).
   const yesterday = addDays(day, -1);
-  const yesterdayLesson = stage === 'morning' && users.length ? await getLesson(yesterday) : null;
+  let yesterdayLesson: Lesson | null | undefined;
 
-  for (const user of users) {
-    if (Date.now() > deadline) {
-      report.skipped = users.length - report.sent - report.failed;
-      console.warn('time budget reached, stopping broadcast', report);
-      break;
+  const deliver = async () => {
+    for (const { user, missing } of await usersMissing(day, due)) {
+      for (const stage of missing) {
+        if (!content[contentKind(stage)]) continue;
+        if (Date.now() > deadline) {
+          report.skipped++;
+          continue;
+        }
+        if (!(await claimDelivery(user.id, day, stage))) continue;
+        try {
+          if (stage === 'morning') {
+            yesterdayLesson ??= await getLesson(yesterday);
+            if (await sendSummary(api, user, yesterday, yesterdayLesson)) report.summaries++;
+          }
+          await sendStage(api, user, stage, content);
+          report.sent++;
+        } catch (error) {
+          report.failed++;
+          if (error instanceof GrammyError && error.error_code === 403) {
+            await setStatus(user.id, 'blocked');
+            break;
+          }
+          console.error(`sending ${stage} to ${user.id} failed`, error);
+        }
+      }
     }
-    if (!(await claimDelivery(user.id, day, stage))) continue;
-    try {
-      if (stage === 'morning' && (await sendSummary(api, user, yesterday, yesterdayLesson))) report.summaries++;
-      await sendStage(api, user, stage, content);
-      report.sent++;
-    } catch (error) {
-      report.failed++;
-      if (error instanceof GrammyError && error.error_code === 403) await setStatus(user.id, 'blocked');
-      else console.error(`sending ${stage} to ${user.id} failed`, error);
-    }
+  };
+
+  const waiting = await usersMissing(day, due);
+  const needs = new Set(waiting.flatMap((w) => w.missing.map(contentKind)));
+  if (needs.size) {
+    // 1. This run's own part, generated now if no earlier run made it; earlier parts whose content exists.
+    if (needs.has(own)) await load(own, true);
+    for (const kind of needs) await load(kind, false);
+    await deliver();
+    // 2. Content an earlier run failed to make, if there is still time; then those parts too.
+    //    (Not this run's own content: it was just tried, and the next run tries again.)
+    const late = [...needs].filter((kind) => kind !== own && !content[kind]);
+    for (const kind of late) if (Date.now() < deadline - GENERATION_MS) await load(kind, true);
+    if (late.some((kind) => content[kind])) await deliver();
+    report.missing = [...needs].filter((kind) => !content[kind]);
   }
 
-  if (stage === 'evening' && Date.now() < deadline - 150_000) {
-    // Prepare tomorrow's lesson now, so the morning run only has to send it.
-    await ensureLesson(addDays(day, 1)).catch((e) => console.error('pre-generating tomorrow failed', e));
+  if (report.skipped) console.warn('time budget reached, the next run sends the rest', report);
+  if (run === 'evening' || run === 'catchup') {
+    // A second and third chance for tomorrow's lesson (the `prepare` run makes it first).
+    report.prepared = await prepareLesson(addDays(day, 1), deadline);
   }
   return report;
+}
+
+/** Makes `day`'s lesson ahead of time, so the morning run only has to send it. */
+async function prepareLesson(day: string, deadline: number): Promise<boolean> {
+  if (await getLesson(day)) return true;
+  if (Date.now() > deadline - GENERATION_MS) return false;
+  try {
+    await ensureLesson(day, deadline);
+    return true;
+  } catch (error) {
+    console.error(`preparing the lesson for ${day} failed`, error);
+    return false;
+  }
 }

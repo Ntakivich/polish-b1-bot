@@ -34,8 +34,6 @@ export type NewsItem = {
 export type NewsDigest = {
   day: string;
   items: NewsItem[];
-  /** An opinion question about one of the stories, like the exam's speaking/writing prompts. */
-  question: string;
 };
 
 // ---- RSS -------------------------------------------------------------------
@@ -152,9 +150,8 @@ const DIGEST_SCHEMA = {
         required: ['title', 'text', 'glossary', 'source_ids'],
       },
     },
-    question: str,
   },
-  required: ['items', 'question'],
+  required: ['items'],
 };
 
 const DIGEST_SYSTEM = `Jesteś redaktorem serwisu informacyjnego dla cudzoziemców uczących się języka polskiego
@@ -166,7 +163,6 @@ prostą polszczyzną (bez tłumaczenia na inne języki).`;
 
 type RawDigest = {
   items: { title: string; text: string; glossary: { word: string; explanation: string }[]; source_ids: number[] }[];
-  question: string;
 };
 
 export function digestPrompt(headlines: Headline[]): string {
@@ -184,9 +180,7 @@ Zadanie:
 2. Dla każdego: title — krótki tytuł po polsku (do 60 znaków); text — 2–3 krótkie zdania na poziomie B1
    (razem maks. 45 słów): co się stało, gdzie i dlaczego to ważne; glossary — 3–5 przydatnych słów lub wyrażeń
    z tekstu (w formie słownikowej) z prostym objaśnieniem po polsku — to najważniejsza część, bo uczeń uczy się
-   z nich słownictwa; source_ids — numery wszystkich nagłówków z listy, które opisują to wydarzenie.
-3. question — jedno pytanie do dyskusji o jednym z tych wydarzeń, w stylu egzaminu B1
-   (np. „Co Pan/Pani myśli o…? Proszę uzasadnić swoją opinię.").`;
+   z nich słownictwa; source_ids — numery wszystkich nagłówków z listy, które opisują to wydarzenie.`;
 }
 
 /** Turns the model output into a digest with real links (never URLs written by the model). */
@@ -207,7 +201,7 @@ export function buildDigest(day: string, raw: RawDigest, headlines: Headline[]):
     });
   }
   if (items.length < 3) throw new Error(`News digest has only ${items.length} usable stories`);
-  return { day, items: items.slice(0, 5), question: raw.question?.trim() ?? '' };
+  return { day, items: items.slice(0, 5) };
 }
 
 export async function generateDigest(day: string): Promise<NewsDigest> {

@@ -28,7 +28,12 @@ function partA() {
   return {
     title: '🏠 Mieszkanie',
     words: ['czynsz', 'umowa', 'kaucja', 'sąsiad', 'właściciel', 'najemca', 'balkon', 'winda', 'piwnica', 'remont'].map(word),
-    grammar_examples: ['Nie mam czasu.', 'Nie widzę go.', 'Nie ma windy.'],
+    grammar_examples: [
+      { sentence: 'Nie mam czasu.', form: 'czasu', why: 'mieć czas (co?), ale nie mieć czasu (czego?).' },
+      { sentence: 'Nie ma windy.', form: 'windy', why: 'nie ma + dopełniacz.' },
+      { sentence: 'Pomagam mamie.', form: 'Mamie', why: 'form not in the sentence: shown without bold' },
+      { sentence: '', form: '', why: 'empty → dropped' },
+    ],
     grammar_quiz: [0, 1, 2, 3, 4].map((i) => q(`Zdanie ${i} …`, ['a', 'b', 'c'], i % 3)),
     grammar_open: { prompt: 'PRZYKŁAD… 1.–5.', key: ['1', '2', '3', '4', '5'] },
     reading: {
@@ -66,25 +71,31 @@ function partB() {
   };
 }
 
-/** The solver agrees with the key except for the given item ids. */
+/**
+ * The solver agrees with the key except for the given item ids. It picks the right option
+ * by its text, because cleanQuiz shuffles the options.
+ */
 function solver(disagree: string[]) {
   return (opts: any) => {
     const text: string = opts.parts[0].text;
-    const answers = [...text.matchAll(/\[([glr]\d+)\]/g)].map((m) => m[1]!);
-    return { answers: answers.map((id) => ({ id, choice: disagree.includes(id) ? 9 : expectedKey(id) })) };
+    const answers = [...text.matchAll(/\[([glr]\d+)\][^\n]*\n((?:  \d+\) [^\n]*\n?)+)/g)].map((m) => {
+      const options = [...m[2]!.matchAll(/  \d+\) ([^\n]*)/g)].map((o) => o[1]);
+      return { id: m[1]!, choice: options.indexOf(keys.get(m[1]!)) };
+    });
+    return { answers: answers.map(({ id, choice }) => ({ id, choice: disagree.includes(id) ? 9 : choice })) };
   };
 }
-const keys = new Map<string, number>();
-const expectedKey = (id: string) => keys.get(id) ?? 0;
+/** Item id → the text of its correct option. */
+const keys = new Map<string, string>();
 
 beforeEach(() => {
   state.lessons.clear();
   state.used = ['umowa'];
   gemini.generateJson.mockReset();
   keys.clear();
-  partA().grammar_quiz.forEach((x, i) => keys.set(`g${i + 1}`, x.correct));
-  partA().reading.quiz.forEach((x, i) => keys.set(`r${i + 1}`, x.type === 'truefalse' ? (['TAK', 'NIE'].indexOf(x.options[x.correct]!.toUpperCase())) : x.correct));
-  partB().listening.quiz.forEach((x, i) => keys.set(`l${i + 1}`, x.correct));
+  partA().grammar_quiz.forEach((x, i) => keys.set(`g${i + 1}`, x.options[x.correct]!));
+  partA().reading.quiz.forEach((x, i) => keys.set(`r${i + 1}`, x.type === 'truefalse' ? x.options[x.correct]!.toUpperCase() : x.options[x.correct]!));
+  partB().listening.quiz.forEach((x, i) => keys.set(`l${i + 1}`, x.options[x.correct]!));
 });
 
 describe('ensureLesson', () => {
@@ -101,6 +112,16 @@ describe('ensureLesson', () => {
     expect(lesson.reading.quiz.map((i) => i.id)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
     expect(lesson.reading.quiz[2]).toMatchObject({ options: ['TAK', 'NIE'], correct: 1 });
     expect(lesson.reading.highlights).toEqual(['czynszu']);
+    // Every key still points at the same answer after the options are shuffled.
+    for (const item of [...lesson.grammar.quiz, ...lesson.reading.quiz, ...lesson.listening.quiz]) {
+      expect(item.options[item.correct]).toBe(keys.get(item.id));
+    }
+    expect(lesson.grammar.explained).toEqual([
+      { sentence: 'Nie mam czasu.', form: 'czasu', why: 'mieć czas (co?), ale nie mieć czasu (czego?).' },
+      { sentence: 'Nie ma windy.', form: 'windy', why: 'nie ma + dopełniacz.' },
+      { sentence: 'Pomagam mamie.', form: '', why: 'form not in the sentence: shown without bold' },
+    ]);
+    expect(lesson.grammar.examples).toEqual(['Nie mam czasu.', 'Nie ma windy.', 'Pomagam mamie.']);
     expect(lesson.listening.quiz).toHaveLength(5);
     expect(lesson.listening.turns).toHaveLength(3);
     expect(lesson.tasks.map((t) => t.id)).toEqual(['grammar', 'writing', 'speaking']);
@@ -147,8 +168,19 @@ describe('cleanQuiz', () => {
     );
     expect(items.map((i) => i.id)).toEqual(['t1', 't3', 't4']);
     expect(items[0]!.question).toHaveLength(300);
-    expect(items[1]!.options[0]).toHaveLength(100);
+    expect(items[1]!.options.map((o) => o.length).sort()).toEqual([1, 100]);
+    expect(items[1]!.options[items[1]!.correct]).toBe('b');
     expect(items[2]).toMatchObject({ options: ['TAK', 'NIE'], correct: 1 });
+  });
+
+  it('mixes the options so the key is not always first', () => {
+    const raw = Array.from({ length: 200 }, (_, i) => q(`Zdanie ${i} …`, ['dobra', 'zła', 'gorsza'], 0));
+    const items = cleanQuiz(raw, 'g');
+    const positions = [0, 1, 2].map((p) => items.filter((it) => it.correct === p).length);
+    for (const n of positions) expect(n).toBeGreaterThan(40);
+    for (const it of items) expect(it.options[it.correct]).toBe('dobra');
+    // Stable: the same question gets the same order every time.
+    expect(cleanQuiz(raw, 'g')).toEqual(items);
   });
 
   it('maps answers onto fixed options (who said it)', () => {

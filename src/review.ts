@@ -52,17 +52,6 @@ export type Incoming =
   | { kind: 'voice'; data: Uint8Array; mimeType: string }
   | { kind: 'photo'; data: Uint8Array; mimeType: string };
 
-/** A task that is not part of the lesson: the opinion question under the news digest. */
-export function newsTask(question: string): OpenTask {
-  return {
-    id: 'news',
-    part: 'speaking',
-    title: 'Opinia o wiadomościach',
-    instruction: 'Proszę wyrazić swoją opinię i ją uzasadnić.',
-    prompt: question,
-  };
-}
-
 const str = { type: 'string' };
 const FEEDBACK_SCHEMA = {
   type: 'object',

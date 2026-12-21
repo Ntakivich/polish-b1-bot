@@ -52,16 +52,15 @@ describe('buildDigest', () => {
   const story = (title: string, ids: number[]) => ({ title, text: 'Tekst.', glossary: [{ word: 'słowo', explanation: 'znaczenie' }], source_ids: ids });
 
   it('links each story to the real articles, one per outlet', () => {
-    const d = buildDigest('2026-12-08', { items: [story('Jeden', [0, 1, 3]), story('Dwa', [2]), story('Trzy', [1])], question: 'Co Pan myśli?' }, headlines);
+    const d = buildDigest('2026-12-08', { items: [story('Jeden', [0, 1, 3]), story('Dwa', [2]), story('Trzy', [1])] }, headlines);
     expect(d.items[0]!.sources).toEqual([
       { name: 'BBC', url: 'https://bbc.co.uk/a' },
       { name: 'TVN24', url: 'https://tvn24.pl/a' },
     ]);
-    expect(d.question).toBe('Co Pan myśli?');
   });
 
   it('drops stories without valid sources and needs at least three', () => {
-    expect(() => buildDigest('2026-12-08', { items: [story('X', [99]), story('Y', [0]), story('Z', [2])], question: '' }, headlines)).toThrow(/only 2/);
+    expect(() => buildDigest('2026-12-08', { items: [story('X', [99]), story('Y', [0]), story('Z', [2])] }, headlines)).toThrow(/only 2/);
   });
 
   it('numbers headlines in the prompt', () => {

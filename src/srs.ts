@@ -1,5 +1,5 @@
 import { DefaultScheduler, Rating } from 'ts-fsrs';
-import { addCards, dueCards, getCard, updateCard, type CardRow } from './db.js';
+import { addCards, dueCards, getCard, postponeCards, updateCard, type CardRow } from './db.js';
 import type { QuizItem, WordCard } from './lesson-types.js';
 
 // Spaced repetition with FSRS (ts-fsrs v6, FSRS-7 model). Every taught word becomes a
@@ -47,12 +47,22 @@ export async function rateCard(userId: number, word: string, correct: boolean, n
   return dueAt;
 }
 
-function shuffle<T>(items: T[], seed: number): T[] {
+/**
+ * Seeded Fisher–Yates shuffle with mulberry32. The arithmetic stays in 32-bit integers
+ * (Math.imul): a plain `x * 1103515245` LCG overflows the 53-bit float mantissa, its low
+ * bits turn to zeros and the correct answer almost always ended up last.
+ */
+export function shuffle<T>(items: T[], seed: number): T[] {
   const out = [...items];
-  let x = seed || 1;
+  let x = seed | 0;
+  const next = () => {
+    x = (x + 0x6d2b79f5) | 0;
+    let t = Math.imul(x ^ (x >>> 15), 1 | x);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
   for (let i = out.length - 1; i > 0; i--) {
-    x = (x * 1103515245 + 12345) & 0x7fffffff;
-    const j = x % (i + 1);
+    const j = Math.floor(next() * (i + 1));
     [out[i], out[j]] = [out[j]!, out[i]!];
   }
   return out;
@@ -92,8 +102,34 @@ export function buildReviewQuiz(due: CardRow[], pool: { word: string; info: Card
   return out;
 }
 
-export async function dueReviewQuiz(userId: number, lessonPool: WordCard[], now: Date, limit = 8) {
-  const due = await dueCards(userId, now, limit);
+/** Words in one review. */
+export const REVIEW_SIZE = 12;
+
+/**
+ * Chooses which due cards to ask: round-robin over the lessons they come from, in a
+ * shuffled order. Taking the most overdue cards first let a backlog of the first
+ * lessons' words fill every review.
+ */
+export function pickDue(due: CardRow[], limit: number, seed: number): CardRow[] {
+  const groups = new Map<string, CardRow[]>();
+  for (const c of due) {
+    const key = c.lessonDay ?? '';
+    groups.set(key, [...(groups.get(key) ?? []), c]);
+  }
+  const queues = shuffle([...groups.values()].map((g, i) => shuffle(g, seed + i + 1)), seed);
+  const out: CardRow[] = [];
+  while (out.length < limit && queues.some((q) => q.length)) {
+    for (const q of queues) {
+      const card = q.shift();
+      if (card && out.length < limit) out.push(card);
+    }
+  }
+  return shuffle(out, seed + 7919);
+}
+
+export async function dueReviewQuiz(userId: number, lessonPool: WordCard[], now: Date, limit = REVIEW_SIZE) {
+  const seed = Math.floor(now.getTime() / 86_400_000) + userId;
+  const due = pickDue(await dueCards(userId, now, 500), limit, seed);
   if (!due.length) return [];
   // Distractor pool: other due/recent cards plus the lesson words.
   const more = await dueCards(userId, new Date(now.getTime() + 60 * 86_400_000), 40);
@@ -104,5 +140,10 @@ export async function dueReviewQuiz(userId: number, lessonPool: WordCard[], now:
   ]) {
     if (!pool.has(p.word.toLowerCase())) pool.set(p.word.toLowerCase(), p);
   }
-  return buildReviewQuiz(due, [...pool.values()], Math.floor(now.getTime() / 86_400_000) + userId);
+  return buildReviewQuiz(due, [...pool.values()], seed);
+}
+
+/** After a review is sent: unanswered words wait until tomorrow instead of crowding out the others. */
+export async function postponeAsked(userId: number, words: string[], now: Date) {
+  await postponeCards(userId, words, now, new Date(now.getTime() + 20 * 3600_000));
 }

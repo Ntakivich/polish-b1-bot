@@ -91,14 +91,18 @@ export async function useCheck(id: number, day: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** Active users who have not received `stage` for `day` yet. */
-export async function usersAwaiting(day: string, stage: Stage): Promise<User[]> {
+/** Active users with the stages (of `stages`) they have not received for `day` yet, in order. */
+export async function usersMissing(day: string, stages: readonly Stage[]): Promise<{ user: User; missing: Stage[] }[]> {
   const rows = await sql()`
-    select u.* from users u
+    select u.*, coalesce(array_agg(d.stage) filter (where d.stage is not null), '{}') as got
+    from users u
+    left join deliveries d on d.user_id = u.id and d.day = ${day}::date
     where u.status = 'active'
-      and not exists (select 1 from deliveries d where d.user_id = u.id and d.day = ${day}::date and d.stage = ${stage})
+    group by u.id
     order by u.id`;
-  return rows.map(toUser);
+  return rows
+    .map((r) => ({ user: toUser(r), missing: stages.filter((s) => !(r.got as string[]).includes(s)) }))
+    .filter((r) => r.missing.length);
 }
 
 export async function countActiveUsers(): Promise<number> {
@@ -137,6 +141,14 @@ export async function saveTaskMessage(userId: number, messageId: number, day: st
   await sql()`
     insert into task_messages (user_id, message_id, day, task_id)
     values (${userId}, ${messageId}, ${day}::date, ${taskId}) on conflict do nothing`;
+}
+
+/** The last bot message that showed this task, if any (to point at it instead of sending it again). */
+export async function taskMessageId(userId: number, day: string, taskId: string): Promise<number | null> {
+  const [row] = await sql()`
+    select max(message_id) as id from task_messages
+    where user_id = ${userId} and day = ${day}::date and task_id = ${taskId}`;
+  return row?.id == null ? null : Number(row.id);
 }
 
 /** The task shown in a bot message the learner replied to. */
@@ -218,7 +230,8 @@ export async function saveMediaFileId(key: string, fileId: string) {
 
 // ---- spaced repetition ---------------------------------------------------
 
-export type CardRow = { word: string; info: unknown; card: unknown; dueAt: Date };
+/** `lessonDay`: the day of the lesson that taught the word (null if unknown). */
+export type CardRow = { word: string; info: unknown; card: unknown; dueAt: Date; lessonDay?: string | null };
 
 export async function addCards(userId: number, cards: { word: string; info: unknown; card: unknown; dueAt: Date }[]) {
   for (const c of cards) {
@@ -231,10 +244,23 @@ export async function addCards(userId: number, cards: { word: string; info: unkn
 
 export async function dueCards(userId: number, now: Date, limit: number): Promise<CardRow[]> {
   const rows = await sql()`
-    select word, info, card, due_at from cards
-    where user_id = ${userId} and due_at <= ${now.toISOString()}
-    order by due_at limit ${limit}`;
-  return rows.map((r) => ({ word: r.word, info: r.info, card: r.card, dueAt: new Date(r.due_at) }));
+    select c.word, c.info, c.card, c.due_at, to_char(w.day, 'YYYY-MM-DD') as lesson_day
+    from cards c left join used_words w on w.word = lower(c.word)
+    where c.user_id = ${userId} and c.due_at <= ${now.toISOString()}
+    order by c.due_at limit ${limit}`;
+  return rows.map((r) => ({ word: r.word, info: r.info, card: r.card, dueAt: new Date(r.due_at), lessonDay: r.lesson_day ?? null }));
+}
+
+/**
+ * Moves cards that were asked but are still due (the poll was not answered) to `until`,
+ * so tomorrow's review gets to other words. Answered cards are already rescheduled
+ * (their due date is in the future) and stay as they are.
+ */
+export async function postponeCards(userId: number, words: string[], now: Date, until: Date) {
+  if (!words.length) return;
+  await sql()`
+    update cards set due_at = ${until.toISOString()}
+    where user_id = ${userId} and word = any(${words}::text[]) and due_at <= ${now.toISOString()}`;
 }
 
 export async function getCard(userId: number, word: string): Promise<CardRow | null> {

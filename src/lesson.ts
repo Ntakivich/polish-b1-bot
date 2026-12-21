@@ -14,7 +14,8 @@ import { GRAMMAR, type GrammarPoint } from './content/grammar.js';
 import { THEME_CYCLE, type DayTheme } from './content/topics.js';
 import { getLesson, getRecentLessons, getUsedWords, saveLesson } from './db.js';
 import { generateJson } from './gemini.js';
-import type { Lesson, OpenTask, QuizItem, WordCard } from './lesson-types.js';
+import type { GrammarExample, Lesson, OpenTask, QuizItem, WordCard } from './lesson-types.js';
+import { shuffle } from './srs.js';
 
 export const NEW_WORDS_PER_DAY = 8;
 /** Words from 1, 3, 7 and 14 lessons ago come back in today's texts (the per-user FSRS quiz does the rest). */
@@ -118,7 +119,16 @@ const PART_A_SCHEMA = {
         required: ['word', 'pos', 'forms', 'definition', 'examples', 'collocations', 'government', 'tip'],
       },
     },
-    grammar_examples: strList(3, 3),
+    grammar_examples: {
+      type: 'array',
+      minItems: 6,
+      maxItems: 6,
+      items: {
+        type: 'object',
+        properties: { sentence: str, form: str, why: str },
+        required: ['sentence', 'form', 'why'],
+      },
+    },
     grammar_quiz: quizSchema(5, 5),
     grammar_open: {
       type: 'object',
@@ -227,7 +237,16 @@ Wypełnij wszystkie pola:
    - government: rekcja, jeśli ważna, np. „szukać + D. (kogo? czego?)”, inaczej "";
    - tip: krótka uwaga o typowym błędzie cudzoziemców, wymowie albo wyjątku — albo "".
 
-3. grammar_examples — 3 nowe, naturalne zdania na temat dnia ilustrujące gramatykę dnia (${plan.point.title}).
+3. grammar_examples — DOKŁADNIE 6 przykładów, z których uczeń zrozumie gramatykę dnia (${plan.point.title}).
+   Zdania na temat dnia. Przykłady idą po kolei za regułą: każdy pokazuje INNĄ jej część (inny przypadek,
+   rodzaj, liczbę, czasownik, końcówkę), a co najmniej jeden pokazuje kontrast albo wyjątek — kiedy reguła
+   NIE działa lub forma jest inna, niż uczeń by się spodziewał. Dla każdego:
+   - sentence: naturalne zdanie, maks. 15 słów;
+   - form: dokładnie ten fragment zdania (jak w sentence), którego dotyczy reguła, np. „biletu”;
+   - why: wyjaśnienie DLACZEGO właśnie ta forma, 1–2 krótkie zdania (maks. 220 znaków) prostym językiem B1.
+     Wychodź od formy podstawowej albo od pytania i pokaż krok po kroku, np.
+     „kupić bilet (co? – biernik), ale z »nie«: nie kupić biletu (czego?) – po przeczeniu biernik zmienia się w dopełniacz.”
+     Opieraj się tylko na podanej regule; nie wymyślaj nowych reguł.
 
 4. grammar_quiz — 5 zadań zamkniętych w formacie egzaminu, zadanie ${plan.quizPoint.task}:
    „${quizTask.instruction}” — ćwiczą zagadnienie „${plan.quizPoint.title}”.
@@ -337,15 +356,42 @@ export function cleanQuiz(raw: RawQuiz[] | undefined, prefix: string, fixedOptio
     if (!question || options.length < 2 || options.length > 10 || options.some((o) => !o)) return;
     if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) return;
     if (!Number.isInteger(q.correct) || q.correct < 0 || q.correct >= options.length) return;
+    let correct = q.correct;
+    if (!isTf && !fixedOptions) {
+      // Models put the key first or second far too often: mix the options (stable per question).
+      const answer = options[correct]!;
+      options = shuffle(options, hashString(question));
+      correct = options.indexOf(answer);
+    }
     out.push({
       id: `${prefix}${i + 1}`,
       question,
       options,
-      correct: q.correct,
+      correct,
       explanation: clip(String(q.explanation ?? '').trim().replace(/\s*\n\s*/g, ' '), 200),
     });
   });
   return out;
+}
+
+function hashString(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h;
+}
+
+/** Grammar examples with the form to bold and why it is that form; broken ones are dropped. */
+export function cleanExamples(raw: RawA['grammar_examples'] | undefined): GrammarExample[] {
+  const out: GrammarExample[] = [];
+  for (const e of raw ?? []) {
+    if (typeof e !== 'object' || !e) continue;
+    const sentence = String(e.sentence ?? '').trim();
+    const why = clip(String(e.why ?? '').trim().replace(/\s*\n\s*/g, ' '), 260);
+    if (!sentence || !why) continue;
+    const form = String(e.form ?? '').trim();
+    out.push({ sentence, form: form && sentence.includes(form) ? form : '', why });
+  }
+  return out.slice(0, 6);
 }
 
 export function cleanWords(raw: WordCard[] | undefined, used: Set<string>): WordCard[] {
@@ -413,7 +459,7 @@ async function blindCheck(items: { item: QuizItem; context: string }[]): Promise
 type RawA = {
   title: string;
   words: WordCard[];
-  grammar_examples: string[];
+  grammar_examples: { sentence: string; form: string; why: string }[];
   grammar_quiz: RawQuiz[];
   grammar_open: { prompt: string; key: string[] };
   reading: { title: string; text: string; used_forms: string[]; quiz: RawQuiz[] };
@@ -425,12 +471,18 @@ type RawB = {
 };
 
 const OPINION_OPTIONS = ['Osoba 1', 'Osoba 2', 'Osoba 3', 'Osoba 4'];
+/** Roughly what one full generation (two lesson calls and the blind check) can take. */
+const SECOND_ATTEMPT_MS = 150_000;
 
 /**
  * Generates (does not store) the lesson for `day`. `history` replaces the database
  * lookups of used words and recent lessons — the preview script runs without a DB.
  */
-export async function generateLesson(day: string, history?: { usedWords: string[]; recent: Lesson[] }): Promise<Lesson> {
+export async function generateLesson(
+  day: string,
+  opts: { history?: { usedWords: string[]; recent: Lesson[] }; deadline?: number } = {},
+): Promise<Lesson> {
+  const { history, deadline } = opts;
   const [usedList, recent] = history
     ? [history.usedWords, history.recent]
     : await Promise.all([getUsedWords(), getRecentLessons(day, 15)]);
@@ -444,6 +496,8 @@ export async function generateLesson(day: string, history?: { usedWords: string[
 
   let lastError: unknown;
   for (let attempt = 1; attempt <= 2; attempt++) {
+    // A second attempt that the function's time limit would cut off only wastes quota: a later run retries.
+    if (attempt > 1 && deadline && Date.now() > deadline - SECOND_ATTEMPT_MS) break;
     try {
       const a = await generateJson<RawA>({
         models: config.lessonModels,
@@ -485,6 +539,7 @@ export async function generateLesson(day: string, history?: { usedWords: string[
         throw new Error(`Too few valid quiz items (grammar ${gq.length}, reading ${rq.length}, listening ${lq.length})`);
       }
 
+      const explained = cleanExamples(a.grammar_examples);
       const limits = WRITING_LIMITS[formats.writing.length];
       const key = (a.grammar_open?.key ?? []).map((k) => String(k).trim()).filter(Boolean);
       const tasks: OpenTask[] = [];
@@ -530,7 +585,8 @@ export async function generateLesson(day: string, history?: { usedWords: string[
           id: plan.point.id,
           title: plan.point.title,
           rule: plan.point.rule,
-          examples: [...(a.grammar_examples ?? []).map((e) => e.trim()).filter(Boolean), ...plan.point.examples].slice(0, 5),
+          examples: explained.length ? explained.map((e) => e.sentence) : plan.point.examples,
+          explained,
           task: plan.quizPoint.task,
           quiz: gq,
         },
@@ -560,10 +616,10 @@ export async function generateLesson(day: string, history?: { usedWords: string[
 }
 
 /** Returns the lesson for `day`, generating and storing it on first use. */
-export async function ensureLesson(day: string): Promise<Lesson> {
+export async function ensureLesson(day: string, deadline?: number): Promise<Lesson> {
   const existing = await getLesson(day);
   if (existing) return existing;
-  const lesson = await generateLesson(day);
+  const lesson = await generateLesson(day, { deadline });
   const saved = await saveLesson(lesson);
   return saved ? lesson : ((await getLesson(day)) ?? lesson);
 }
