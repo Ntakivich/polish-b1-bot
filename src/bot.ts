@@ -1,5 +1,6 @@
 import { autoRetry } from '@grammyjs/auto-retry';
 import { Bot, InlineKeyboard, type Context } from 'grammy';
+import type { Update } from 'grammy/types';
 import { chat } from './chat.js';
 import { config } from './config.js';
 import { EXAM_PARTS } from './content/exam.js';
@@ -8,6 +9,7 @@ import {
   answerStats,
   cardStats,
   claimDelivery,
+  claimUpdate,
   createUser,
   getAnswer,
   getLesson,
@@ -25,9 +27,22 @@ import {
   type Stage,
   type User,
 } from './db.js';
-import { chatMessage, esc, feedbackMessage, progressMessage, TEXT, transcriptMessage, type PartStat } from './format.js';
+import {
+  busyLaterText,
+  busySorryText,
+  busyText,
+  chatMessage,
+  esc,
+  feedbackMessage,
+  progressMessage,
+  TEXT,
+  transcriptMessage,
+  type PartStat,
+} from './format.js';
+import { ModelsBusyError } from './gemini.js';
 import { addDays, ensureLesson, findTask, today } from './lesson.js';
 import type { Lesson, OpenTask } from './lesson-types.js';
+import { enqueue, type Job } from './queue.js';
 import { explainFeedback, reviewAnswer, type Feedback, type Incoming } from './review.js';
 import { rateCard } from './srs.js';
 import {
@@ -104,25 +119,27 @@ type Raw =
 
 type Target = { task: OpenTask; lesson: Lesson | null; day: string; viaReply: boolean };
 
-async function resolveTask(ref: { day: string; taskId: string }, viaReply: boolean): Promise<Target | null> {
-  const lesson = await getLesson(ref.day);
+type TaskRef = { day: string; taskId: string; viaReply: boolean };
+
+async function resolveTask(ref: TaskRef | null): Promise<Target | null> {
+  const lesson = ref && (await getLesson(ref.day));
   const task = lesson ? findTask(lesson, ref.taskId) : undefined;
-  return task && lesson ? { task, lesson, day: ref.day, viaReply } : null;
+  return ref && task && lesson ? { task, lesson, day: ref.day, viaReply: ref.viaReply } : null;
 }
 
 /**
  * The task a message answers: the task message it replies to (any task of the last
  * days, so tasks can be done later or all in the evening), else the open task.
  */
-async function targetTask(ctx: Ctx, user: User): Promise<Target | null> {
+async function targetRef(ctx: Ctx, user: User): Promise<TaskRef | null> {
   const repliedTo = ctx.msg?.reply_to_message;
   if (repliedTo && repliedTo.from?.id === ctx.me.id) {
     const ref = await taskForMessage(user.id, repliedTo.message_id);
-    if (ref) return resolveTask(ref, true);
+    if (ref) return { ...ref, viaReply: true };
   }
   const p = user.pending;
   if (!p || p.day < addDays(today(), -PENDING_DAYS + 1)) return null;
-  return resolveTask(p, false);
+  return { ...p, viaReply: false };
 }
 
 function feedbackKeyboard(answerId: number, fb: Feedback | null, next: { day: string; taskId: string; last: boolean } | null) {
@@ -133,35 +150,85 @@ function feedbackKeyboard(answerId: number, fb: Feedback | null, next: { day: st
   return kb;
 }
 
-/** The core loop: an answer (or a free message) → Gemini → feedback with next-step buttons. */
+/** After this long without a result the learner is told that the bot is busy. */
+const BUSY_NOTE_MS = 25_000;
+/** How long the models are tried: right away, and in the second try from the queue. */
+const FIRST_TRY_MS = 120_000;
+const SECOND_TRY_MS = 240_000;
+const SECOND_TRY_DELAY_S = 5 * 60;
+/** Someone is waiting: ask the next model soon if one is slow. */
+const ANSWER_HEDGE_MS = 20_000;
+
+/** Updates that come back from the queue for a second try. */
+const secondTries = new WeakMap<Update, Extract<Job, { type: 'answer' }>>();
+
+/** The second try of a message that the models could not check (see handleMessage). */
+export async function retryAnswer(bot: Bot<Ctx>, job: Extract<Job, { type: 'answer' }>) {
+  secondTries.set(job.update, job);
+  await bot.handleUpdate(job.update);
+}
+
+/** The “I'm busy” message: sent only if the result takes long, removed when it is there. */
+function busyNote(ctx: Ctx, existing: number | null) {
+  const reply_parameters = { message_id: ctx.msg!.message_id, allow_sending_without_reply: true };
+  let id: Promise<number | null> = Promise.resolve(existing);
+  const send = (text: string) =>
+    ctx.reply(text, { reply_parameters }).then(
+      (m) => m.message_id,
+      () => null,
+    );
+  const timer = existing ? undefined : setTimeout(() => (id = send(busyText())), BUSY_NOTE_MS);
+  return {
+    async remove() {
+      clearTimeout(timer);
+      const noteId = await id;
+      if (noteId) await ctx.api.deleteMessage(ctx.chat!.id, noteId).catch(() => {});
+    },
+    /** Says that the second try comes in a few minutes; returns the message id. */
+    async later(): Promise<number | null> {
+      await this.remove();
+      return send(busyLaterText());
+    },
+  };
+}
+
+/**
+ * The core loop: an answer (or a free message) → Gemini → feedback with next-step buttons.
+ * If the models are overloaded, the learner is told so, the message is tried again from the
+ * queue after 5 minutes, and only then does the bot give up and ask to send it again later.
+ */
 async function handleMessage(ctx: Ctx, user: User, raw: Raw) {
   const day = today();
-  if (!(await useCheck(user.id, day))) {
-    await ctx.reply(TEXT.limitReached);
-    return;
+  const second = secondTries.get(ctx.update);
+  if (!second) {
+    if (!(await useCheck(user.id, day))) {
+      await ctx.reply(TEXT.limitReached);
+      return;
+    }
+    await ctx.react('👀').catch(() => {});
   }
-  await ctx.react('👀').catch(() => {});
   await ctx.replyWithChatAction('typing').catch(() => {});
   const replyTo = { message_id: ctx.msg!.message_id, allow_sending_without_reply: true };
+  const note = busyNote(ctx, second?.noteId ?? null);
+  // The queue may deliver a job twice; only one delivery gets to answer. (Update ids are positive, so the negative one is free.)
+  let claimed = !second;
+  const claim = async () => (claimed ||= await claimUpdate(-ctx.update.update_id));
+  // The open task may change while the message waits, so the second try keeps the first one's target.
+  const ref = second ? second.target : await targetRef(ctx, user);
 
-  let incoming: Incoming;
   try {
-    incoming =
+    const incoming: Incoming =
       raw.kind === 'text'
         ? { kind: 'text', text: raw.text.normalize('NFC') }
         : { kind: raw.kind, data: await downloadFile(ctx, raw.fileId), mimeType: raw.mimeType };
-  } catch (error) {
-    console.error('download failed', error);
-    await ctx.reply(TEXT.reviewFailed);
-    return;
-  }
-  const caption = raw.kind === 'text' ? undefined : raw.caption;
+    const caption = raw.kind === 'text' ? undefined : raw.caption;
+    const fallback = { hedgeMs: ANSWER_HEDGE_MS, deadline: Date.now() + (second ? SECOND_TRY_MS : FIRST_TRY_MS) };
 
-  try {
-    const pending = await targetTask(ctx, user);
+    const pending = await resolveTask(ref);
     if (pending) {
-      const fb = await reviewAnswer({ task: pending.task, lesson: pending.lesson, incoming });
+      const fb = await reviewAnswer({ task: pending.task, lesson: pending.lesson, incoming, fallback });
       if (fb.isAnswer) {
+        if (!(await claim())) return;
         const answerId = await saveAnswer({
           userId: user.id,
           day: pending.day,
@@ -179,6 +246,7 @@ async function handleMessage(ctx: Ctx, user: User, raw: Raw) {
         if (pending.task.voice && incoming.kind !== 'voice') text += `\n\n${TEXT.speakingByText}`;
         text += `\n\n${TEXT.skipHint}`;
         const next = { day: pending.day, taskId: pending.task.id, last: !nextOpen };
+        await note.remove();
         await ctx.reply(text, { parse_mode: 'HTML', reply_markup: feedbackKeyboard(answerId, fb, next), reply_parameters: replyTo, link_preview_options: { is_disabled: true } });
         return;
       }
@@ -186,7 +254,8 @@ async function handleMessage(ctx: Ctx, user: User, raw: Raw) {
     }
 
     const lesson = await getLesson(day);
-    const reply = await chat({ userId: user.id, incoming, caption, lesson, todayHuman: humanDay(day) });
+    const reply = await chat({ userId: user.id, incoming, caption, lesson, todayHuman: humanDay(day), fallback });
+    if (!(await claim())) return;
     const answerId = await saveAnswer({
       userId: user.id,
       day,
@@ -196,6 +265,7 @@ async function handleMessage(ctx: Ctx, user: User, raw: Raw) {
       feedback: { improved: reply.reply, corrections: reply.corrections, items: [] },
     });
     const kb = new InlineKeyboard().text('🦜 Posłuchaj', `say:${answerId}`);
+    await note.remove();
     await ctx.reply(chatMessage(reply, incoming.kind), {
       parse_mode: 'HTML',
       reply_markup: kb,
@@ -204,7 +274,15 @@ async function handleMessage(ctx: Ctx, user: User, raw: Raw) {
     });
   } catch (error) {
     console.error('handling message failed', error);
-    await ctx.reply(TEXT.reviewFailed);
+    if (error instanceof ModelsBusyError && !second) {
+      const noteId = await note.later();
+      const job: Job = { type: 'answer', update: ctx.update, target: ref, noteId };
+      if (await enqueue(job, SECOND_TRY_DELAY_S, `answer:${ctx.update.update_id}`)) return;
+      if (noteId) await ctx.api.deleteMessage(user.id, noteId).catch(() => {});
+    }
+    if (!(await claim())) return;
+    await note.remove();
+    await ctx.reply(error instanceof ModelsBusyError ? busySorryText() : TEXT.reviewFailed, { reply_parameters: replyTo });
   }
 }
 

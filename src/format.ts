@@ -282,6 +282,25 @@ const HOW_TO_LEARN =
   '🦇 Nagranie do słuchania najpierw posłuchaj bez tekstu. Jeśli coś jest niejasne, otwórz transkrypcję i przejdź ją razem z lektorem.\n' +
   '🐌 Nie masz czasu w ciągu dnia? Nic się nie stanie — wszystkie zadania możesz zrobić później, np. wieczorem. Poczekają na Ciebie, a /dzis otwiera każdą część lekcji.';
 
+/** Said when the models are overloaded and an answer has to wait. Any of them, for variety. */
+const BUSY = [
+  '🐌 Mam teraz małe urwanie głowy — wszyscy naraz uczą się polskiego! Twoja wiadomość jest u mnie, już się za nią zabieram.',
+  '🐙 Osiem macek i wszystkie zajęte! Daj mi, proszę, chwilkę — pamiętam o Twojej wiadomości.',
+  '🦔 Chwileczkę, w moim lesie zrobił się korek. Przeciskam się z Twoją wiadomością!',
+];
+const BUSY_LATER = [
+  '🐢 Nadal tłok, więc robię krótką przerwę na herbatę i za jakieś 5 minut próbuję jeszcze raz. Nic nie musisz wysyłać ponownie — odezwę się.',
+  '🦥 Kolejka stoi w miejscu… Za jakieś 5 minut spróbuję znowu. Twoja wiadomość jest bezpieczna, nie wysyłaj jej jeszcze raz.',
+];
+const BUSY_SORRY = [
+  '🙈 Przepraszam! Wszystkie internety się dziś zmęczyły i poszły spać. Odpocznij i Ty, a później prześlij mi tę wiadomość jeszcze raz — wtedy na pewno się nią zajmę.',
+  '🐻 Przepraszam, próbowałem dwa razy, ale internety zapadły w sen zimowy. Zrób sobie przerwę, a za jakiś czas prześlij mi tę wiadomość jeszcze raz.',
+];
+const pick = (list: string[]) => list[Math.floor(Math.random() * list.length)]!;
+export const busyText = () => pick(BUSY);
+export const busyLaterText = () => pick(BUSY_LATER);
+export const busySorryText = () => pick(BUSY_SORRY);
+
 export const TEXT = {
   welcome: (name?: string) =>
     `🦔 Cześć${name ? `, ${esc(name)}` : ''}! Pomogę Ci przygotować się do <b>państwowego egzaminu z języka polskiego na poziomie B1</b>.\n\n` +
