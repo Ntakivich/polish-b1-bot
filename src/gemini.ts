@@ -9,34 +9,122 @@ function ai() {
   return (client ??= new GoogleGenAI({
     apiKey: config.geminiApiKey,
     apiVersion: 'v1beta',
-    httpOptions: { timeout: 240_000 },
+    httpOptions: { timeout: 120_000 }, // a safety net: withFallback sets the real limits
   }));
 }
 
 const TRANSIENT = new Set([500, 502, 503, 504]);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** A model that has not answered by now is treated as down (a full lesson takes about 50 s). */
+const CALL_TIMEOUT_MS = 90_000;
+/** Lesson and news calls: with no answer by now, the next model starts too and the first answer wins. */
+export const HEDGE_MS = 45_000;
+/** A model that failed or was too slow goes to the end of the line for this long. */
+const COOLDOWN_MS = 10 * 60_000;
+/** Pause before going through all the models again, and the least time worth another round. */
+const ROUND_PAUSE_MS = 10_000;
+const MIN_ROUND_MS = 40_000;
+
+const cooldown = new Map<string, number>();
+export const resetCooldown = () => cooldown.clear();
+
+export type FallbackOptions = {
+  /** Start the next model in parallel after this long without an answer. */
+  hedgeMs?: number;
+  /** When all models fail for a temporary reason, keep trying until this time (epoch ms). */
+  deadline?: number;
+};
+
+type Run<T> = (model: string, signal: AbortSignal) => Promise<T>;
+const statusOf = (error: unknown) => (error instanceof ApiError ? error.status : undefined);
+
 /**
- * Tries each model in order. A transient error (overloaded/5xx) gets one retry
- * on the same model; quota (429), unsupported-model and other errors move on
- * to the next model — on the free tier each model has its own daily quota.
+ * Tries each model in order. During an outage Gemini models answer 503 or simply hang, so a
+ * call has a time limit, a quick 5xx gets one retry on the same model, and any other error
+ * (quota, timeout, unsupported model) moves on — on the free tier each model has its own
+ * daily quota. Models that just failed are tried last.
  */
-export async function withFallback<T>(models: string[], run: (model: string) => Promise<T>): Promise<T> {
-  let lastError: unknown = new Error('No models configured');
-  for (const model of models) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        return await run(model);
-      } catch (error) {
-        lastError = error;
-        const status = error instanceof ApiError ? error.status : undefined;
-        console.warn(`gemini ${model} attempt ${attempt} failed`, status ?? '', String(error).slice(0, 300));
-        if (!status || !TRANSIENT.has(status)) break;
-        await sleep(2000);
-      }
+export async function withFallback<T>(models: string[], run: Run<T>, opts: FallbackOptions = {}): Promise<T> {
+  for (;;) {
+    const failures: unknown[] = [];
+    try {
+      return await tryModels(models, run, opts, failures);
+    } catch (error) {
+      const temporary = failures.some((e) => TRANSIENT.has(statusOf(e) ?? 0) || isTimeout(e));
+      if (!temporary || !opts.deadline || Date.now() + ROUND_PAUSE_MS + MIN_ROUND_MS > opts.deadline) throw error;
+      console.warn('all gemini models failed, trying again');
+      await sleep(ROUND_PAUSE_MS);
     }
   }
-  throw lastError;
+}
+
+function isTimeout(error: unknown): boolean {
+  return error instanceof Error && /abort|timeout|timed out/i.test(`${error.name} ${error.message}`);
+}
+
+/** One pass over the models: the next one starts when the last failed, or is slower than `hedgeMs`. */
+function tryModels<T>(models: string[], run: Run<T>, opts: FallbackOptions, failures: unknown[]): Promise<T> {
+  const now = Date.now();
+  const isDown = (m: string) => Number((cooldown.get(m) ?? 0) > now);
+  const queue = [...models].sort((x, y) => isDown(x) - isDown(y));
+  const running = new Map<string, AbortController>();
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let hedge: ReturnType<typeof setTimeout> | undefined;
+    const startNext = () => {
+      clearTimeout(hedge);
+      const model = queue.shift();
+      if (!model) {
+        if (!running.size) {
+          settled = true;
+          reject(failures.at(-1) ?? new Error('No models configured'));
+        }
+        return;
+      }
+      const stop = new AbortController();
+      running.set(model, stop);
+      if (opts.hedgeMs) hedge = setTimeout(startNext, opts.hedgeMs);
+      callModel(model, run, stop.signal, opts.deadline).then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(hedge);
+          cooldown.delete(model);
+          // Models that started earlier and still have no answer: don't wait for them first next time.
+          const started = [...running.keys()];
+          for (const slow of started.slice(0, started.indexOf(model))) cooldown.set(slow, Date.now() + COOLDOWN_MS);
+          for (const controller of running.values()) controller.abort();
+          resolve(value);
+        },
+        (error) => {
+          running.delete(model);
+          if (settled) return;
+          failures.push(error);
+          cooldown.set(model, Date.now() + COOLDOWN_MS);
+          startNext();
+        },
+      );
+    };
+    startNext();
+  });
+}
+
+async function callModel<T>(model: string, run: Run<T>, stop: AbortSignal, deadline?: number): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const started = Date.now();
+    const limit = Math.max(1, Math.min(CALL_TIMEOUT_MS, (deadline ?? Infinity) - started));
+    try {
+      return await run(model, AbortSignal.any([stop, AbortSignal.timeout(limit)]));
+    } catch (error) {
+      if (stop.aborted) throw error; // another model answered first
+      const status = statusOf(error);
+      const ms = Date.now() - started;
+      console.warn(`gemini ${model} attempt ${attempt} failed after ${ms} ms`, status ?? '', String(error).slice(0, 300));
+      if (attempt > 1 || !status || !TRANSIENT.has(status) || ms > 10_000) throw error;
+      await sleep(2000);
+    }
+  }
 }
 
 export type Thinking = 'minimal' | 'low' | 'medium' | 'high';
@@ -52,6 +140,7 @@ export async function generateJson<T>(opts: {
   parts: Part[];
   schema: object;
   thinking?: Thinking;
+  fallback?: FallbackOptions;
 }): Promise<T> {
   return (await generateJsonWithSources<T>(opts)).data;
 }
@@ -68,13 +157,15 @@ export async function generateJsonWithSources<T>(opts: {
   schema: object;
   thinking?: Thinking;
   search?: boolean;
+  fallback?: FallbackOptions;
 }): Promise<{ data: T; sources: Source[] }> {
-  return withFallback(opts.models, async (model) => {
+  return withFallback(opts.models, async (model, abortSignal) => {
     const call = async (search: boolean) => {
       const res = await ai().models.generateContent({
         model,
         contents: [{ role: 'user', parts: opts.parts }],
         config: {
+          abortSignal,
           systemInstruction: opts.system,
           responseMimeType: 'application/json',
           responseJsonSchema: opts.schema,
@@ -95,7 +186,7 @@ export async function generateJsonWithSources<T>(opts: {
       console.warn(`gemini ${model}: JSON with search failed, retrying without search`, String(error).slice(0, 200));
       return call(false);
     }
-  });
+  }, opts.fallback);
 }
 
 /** Parses model JSON, tolerating a stray ```json fence (seen with tools enabled). */
@@ -123,11 +214,12 @@ export async function generateText(opts: {
   thinking?: Thinking;
   search?: boolean;
 }): Promise<{ text: string; sources: Source[] }> {
-  return withFallback(opts.models, async (model) => {
+  return withFallback(opts.models, async (model, abortSignal) => {
     const res = await ai().models.generateContent({
       model,
       contents: [{ role: 'user', parts: opts.parts }],
       config: {
+        abortSignal,
         systemInstruction: opts.system,
         thinkingConfig: thinkingConfig(opts.thinking),
         tools: opts.search ? [{ googleSearch: {} }] : undefined,
@@ -152,11 +244,11 @@ function extractAudio(res: Awaited<ReturnType<GoogleGenAI['models']['generateCon
  * the TTS models read the text verbatim, so instructions there would be spoken).
  */
 async function speakPcm(text: string, style: string, voice: string): Promise<Pcm> {
-  return withFallback(config.ttsModels, async (model) => {
+  return withFallback(config.ttsModels, async (model, abortSignal) => {
     const res = await ai().models.generateContent({
       model,
       contents: [{ role: 'user', parts: [{ text, speechMetadata: { style } }] }],
-      config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice } } },
+      config: { abortSignal, responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice } } },
     });
     return extractAudio(res, model);
   });
@@ -181,11 +273,12 @@ export async function speakDialogue(turns: Turn[], style: string, name: string):
 
   if (speakers.length === 2) {
     try {
-      const pcm = await withFallback(config.ttsModels, async (model) => {
+      const pcm = await withFallback(config.ttsModels, async (model, abortSignal) => {
         const res = await ai().models.generateContent({
           model,
           contents: [{ role: 'user', parts: turns.map((t) => ({ text: t.text, speechMetadata: { speaker: idOf(t.speaker), style } })) }],
           config: {
+            abortSignal,
             responseModalities: ['AUDIO'],
             speechConfig: {
               multiSpeakerVoiceConfig: {

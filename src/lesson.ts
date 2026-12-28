@@ -13,7 +13,7 @@ import {
 import { GRAMMAR, type GrammarPoint } from './content/grammar.js';
 import { THEME_CYCLE, type DayTheme } from './content/topics.js';
 import { getLesson, getRecentLessons, getUsedWords, saveLesson } from './db.js';
-import { generateJson } from './gemini.js';
+import { generateJson, HEDGE_MS } from './gemini.js';
 import type { GrammarExample, Lesson, OpenTask, QuizItem, WordCard } from './lesson-types.js';
 import { shuffle } from './srs.js';
 
@@ -441,6 +441,7 @@ async function blindCheck(items: { item: QuizItem; context: string }[]): Promise
         'Jesteś bardzo dokładnym egzaminatorem języka polskiego. Rozwiąż każde zadanie zamknięte i podaj numer (od 0) jedynej poprawnej odpowiedzi. Odpowiedzi na pytania do tekstu muszą wynikać z tekstu. W zadaniach gramatycznych wybierz jedyną poprawną formę.',
       parts: [{ text }],
       schema: SOLVER_SCHEMA,
+      fallback: { hedgeMs: HEDGE_MS },
       thinking: 'low',
     });
     const solved = new Map(res.answers.map((a) => [a.id, a.choice]));
@@ -504,6 +505,7 @@ export async function generateLesson(
         system: AUTHOR_SYSTEM,
         parts: [{ text: partAPrompt({ theme, plan, usedInBlock, reviewWords, writing: formats.writing }) }],
         schema: PART_A_SCHEMA,
+        fallback: { hedgeMs: HEDGE_MS, deadline },
         thinking: 'medium',
       });
       const lessonWords = cleanWords(a.words, used);
@@ -515,6 +517,7 @@ export async function generateLesson(
         system: AUTHOR_SYSTEM,
         parts: [{ text: partBPrompt({ theme, words: lessonWords, format: formats.listening, speaking: formats.speaking }) }],
         schema: PART_B_SCHEMA,
+        fallback: { hedgeMs: HEDGE_MS, deadline },
         thinking: 'low',
       });
       const turns = (b.listening?.turns ?? [])

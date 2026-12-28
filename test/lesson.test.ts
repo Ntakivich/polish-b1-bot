@@ -7,7 +7,7 @@ vi.mock('../src/db.js', () => ({
   getUsedWords: async () => state.used,
   saveLesson: async (l: any) => (state.lessons.set(l.day, l), true),
 }));
-const gemini = vi.hoisted(() => ({ generateJson: vi.fn() }));
+const gemini = vi.hoisted(() => ({ HEDGE_MS: 45_000, generateJson: vi.fn() }));
 vi.mock('../src/gemini.js', () => gemini);
 
 const { cleanQuiz, cleanWords, ensureLesson } = await import('../src/lesson.js');

@@ -290,10 +290,10 @@ export async function sendSummary(api: Api, user: User, day: string, lesson: Les
 
 // ---- news ------------------------------------------------------------------
 
-export async function ensureNews(day: string): Promise<NewsDigest> {
+export async function ensureNews(day: string, deadline?: number): Promise<NewsDigest> {
   const existing = await getNews(day);
   if (existing) return existing;
-  const digest = await generateDigest(day);
+  const digest = await generateDigest(day, deadline);
   await saveNews(digest);
   return (await getNews(day)) ?? digest;
 }
@@ -426,7 +426,7 @@ export async function runScheduledStage(api: Api, run: CronRun, deadline: number
   const load = async (kind: 'lesson' | 'news', generate: boolean) => {
     if (content[kind]) return;
     try {
-      if (kind === 'news') content.news = (generate ? await ensureNews(day) : await getNews(day)) ?? undefined;
+      if (kind === 'news') content.news = (generate ? await ensureNews(day, deadline) : await getNews(day)) ?? undefined;
       else content.lesson = (generate ? await ensureLesson(day, deadline) : await getLesson(day)) ?? undefined;
     } catch (error) {
       console.error(`${kind} content for ${day} failed`, error);

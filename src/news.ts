@@ -1,5 +1,5 @@
 import { config } from './config.js';
-import { generateJson } from './gemini.js';
+import { generateJson, HEDGE_MS } from './gemini.js';
 
 // The midday digest: the five most important world stories, retold in B1 Polish.
 //
@@ -204,7 +204,7 @@ export function buildDigest(day: string, raw: RawDigest, headlines: Headline[]):
   return { day, items: items.slice(0, 5) };
 }
 
-export async function generateDigest(day: string): Promise<NewsDigest> {
+export async function generateDigest(day: string, deadline?: number): Promise<NewsDigest> {
   const headlines = await fetchHeadlines();
   if (headlines.length < 10) throw new Error(`Only ${headlines.length} headlines fetched`);
   const raw = await generateJson<RawDigest>({
@@ -212,6 +212,7 @@ export async function generateDigest(day: string): Promise<NewsDigest> {
     system: DIGEST_SYSTEM,
     parts: [{ text: digestPrompt(headlines) }],
     schema: DIGEST_SCHEMA,
+    fallback: { hedgeMs: HEDGE_MS, deadline },
     thinking: 'medium',
   });
   return buildDigest(day, raw, headlines);
