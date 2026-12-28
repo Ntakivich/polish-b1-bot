@@ -1,7 +1,7 @@
 import type { Part } from '@google/genai';
 import { config } from './config.js';
 import { SPEAKING_RUBRIC, WRITING_RUBRIC } from './content/exam.js';
-import { generateJson, generateText } from './gemini.js';
+import { generateJson, generateText, type FallbackOptions } from './gemini.js';
 import type { Lesson, OpenTask } from './lesson-types.js';
 
 // Feedback policy (see README → research): explicit correction with a one-line rule,
@@ -214,7 +214,7 @@ export function normaliseFeedback(raw: RawFeedback, task: OpenTask, incoming: In
   };
 }
 
-export async function reviewAnswer(opts: { task: OpenTask; lesson: Lesson | null; incoming: Incoming }): Promise<Feedback> {
+export async function reviewAnswer(opts: { task: OpenTask; lesson: Lesson | null; incoming: Incoming; fallback?: FallbackOptions }): Promise<Feedback> {
   const { task, lesson, incoming } = opts;
   const raw = await generateJson<RawFeedback>({
     models: config.reviewModels,
@@ -222,6 +222,7 @@ export async function reviewAnswer(opts: { task: OpenTask; lesson: Lesson | null
     parts: answerParts(taskBrief(task, lesson, incoming), incoming),
     schema: FEEDBACK_SCHEMA,
     thinking: 'low',
+    fallback: opts.fallback,
   });
   return normaliseFeedback(raw, task, incoming);
 }

@@ -46,6 +46,7 @@ import { speak, speakDialogue } from './gemini.js';
 import { addDays, ensureLesson, findTask, today } from './lesson.js';
 import { TASKS_BY_STAGE, type Lesson, type OpenTask, type QuizItem } from './lesson-types.js';
 import { generateDigest, type NewsDigest } from './news.js';
+import { enqueue } from './queue.js';
 import { addLessonWords, dueReviewQuiz, postponeAsked } from './srs.js';
 import { daySummary } from './summary.js';
 
@@ -499,4 +500,51 @@ async function prepareLesson(day: string, deadline: number): Promise<boolean> {
     console.error(`preparing the lesson for ${day} failed`, error);
     return false;
   }
+}
+
+// ---- trying again between the cron runs --------------------------------------
+//
+// Each cron job runs once a day (Hobby), so a run that could not finish queues another
+// try: every hour for a lesson nobody is waiting for yet, sooner for parts of today.
+
+const LESSON_RETRY_S = 60 * 60;
+const TODAY_RETRY_S = 15 * 60;
+/** Learners who did not fit into the time limit: go on right away. */
+const CONTINUE_S = 60;
+
+/** The UTC hour from which each part of the day may be sent (the cron hours in vercel.json). */
+const STAGE_HOURS: Record<Stage, number> = { morning: 6, news: 11, reading: 14, evening: 18 };
+/** After this UTC hour nothing more is sent today. */
+const LAST_SEND_HOUR = 21;
+
+type RunReport = Awaited<ReturnType<typeof runScheduledStage>>;
+
+/** Queues another try for what a run left undone. */
+export async function planRetries(report: RunReport, now = new Date()) {
+  if (report.skipped) await queueDay(report.day, CONTINUE_S, now);
+  else if (report.missing.length) await queueDay(report.day, TODAY_RETRY_S, now);
+  const preparing = report.run === 'prepare' || report.run === 'evening' || report.run === 'catchup';
+  if (preparing && !report.prepared) await queueDay(addDays(report.day, 1), LESSON_RETRY_S, now);
+}
+
+/** The key has the time slot of the try, so several runs asking for the same day make one try, not many. */
+async function queueDay(day: string, delay: number, now: Date) {
+  const slot = Math.floor((now.getTime() / 1000 + delay) / delay);
+  await enqueue({ type: 'day', day }, delay, `day:${day}:${delay}:${slot}`);
+}
+
+/** A queued try: makes the day's lesson and, once the day has begun, sends the parts that are due. */
+export async function retryDay(api: Api, day: string, deadline: number, now = new Date()) {
+  // UTC like the cron hours: just after midnight in Warsaw it is still the evening before.
+  const utcDay = now.toISOString().slice(0, 10);
+  const hour = now.getUTCHours();
+  if (day < utcDay || (day === utcDay && hour >= LAST_SEND_HOUR)) return; // too late for that day
+  const due = day === utcDay ? STAGES.filter((s) => STAGE_HOURS[s] <= hour).at(-1) : undefined;
+  if (!due) {
+    if (!(await prepareLesson(day, deadline))) await queueDay(day, LESSON_RETRY_S, now);
+    return;
+  }
+  const report = await runScheduledStage(api, due, deadline);
+  await planRetries(report, now);
+  console.log('retry done', report);
 }

@@ -29,6 +29,14 @@ const MIN_ROUND_MS = 40_000;
 const cooldown = new Map<string, number>();
 export const resetCooldown = () => cooldown.clear();
 
+/** No model could answer right now (overload, timeout, quota): the same request may work later. */
+export class ModelsBusyError extends Error {
+  constructor(cause: unknown) {
+    super(`No Gemini model is available: ${String(cause).slice(0, 300)}`, { cause });
+    this.name = 'ModelsBusyError';
+  }
+}
+
 export type FallbackOptions = {
   /** Start the next model in parallel after this long without an answer. */
   hedgeMs?: number;
@@ -51,16 +59,18 @@ export async function withFallback<T>(models: string[], run: Run<T>, opts: Fallb
     try {
       return await tryModels(models, run, opts, failures);
     } catch (error) {
-      const temporary = failures.some((e) => TRANSIENT.has(statusOf(e) ?? 0) || isTimeout(e));
-      if (!temporary || !opts.deadline || Date.now() + ROUND_PAUSE_MS + MIN_ROUND_MS > opts.deadline) throw error;
+      const temporary = failures.some((e) => TRANSIENT.has(statusOf(e) ?? 0) || isConnection(e));
+      if (!temporary) throw failures.some((e) => statusOf(e) === 429) ? new ModelsBusyError(error) : error;
+      if (!opts.deadline || Date.now() + ROUND_PAUSE_MS + MIN_ROUND_MS > opts.deadline) throw new ModelsBusyError(error);
       console.warn('all gemini models failed, trying again');
       await sleep(ROUND_PAUSE_MS);
     }
   }
 }
 
-function isTimeout(error: unknown): boolean {
-  return error instanceof Error && /abort|timeout|timed out/i.test(`${error.name} ${error.message}`);
+/** A timeout or a dropped connection. */
+function isConnection(error: unknown): boolean {
+  return error instanceof Error && /abort|timeout|timed out|fetch failed/i.test(`${error.name} ${error.message}`);
 }
 
 /** One pass over the models: the next one starts when the last failed, or is slower than `hedgeMs`. */

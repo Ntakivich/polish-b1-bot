@@ -1,8 +1,9 @@
 import type { Update } from 'grammy/types';
-import { createBot } from './bot.js';
+import { createBot, retryAnswer } from './bot.js';
 import { config } from './config.js';
 import { claimUpdate } from './db.js';
-import { runScheduledStage, type CronRun } from './stages.js';
+import type { Job } from './queue.js';
+import { planRetries, retryDay, runScheduledStage, type CronRun } from './stages.js';
 
 // One bot instance per warm function instance.
 let bot: ReturnType<typeof createBot> | undefined;
@@ -32,6 +33,14 @@ export async function handleCron(request: Request, run: CronRun): Promise<Respon
   }
   const started = Date.now();
   const report = await runScheduledStage((await getBot()).api, run, started + BUDGET_MS);
+  await planRetries(report);
   console.log('cron done', { ...report, ms: Date.now() - started });
   return Response.json(report);
+}
+
+/** A job from the queue (see queue.ts). */
+export async function processJob(job: Job): Promise<void> {
+  const bot = await getBot();
+  if (job.type === 'answer') await retryAnswer(bot, job);
+  else await retryDay(bot.api, job.day, Date.now() + BUDGET_MS);
 }

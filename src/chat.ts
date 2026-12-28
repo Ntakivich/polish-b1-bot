@@ -1,6 +1,6 @@
 import { config } from './config.js';
 import { addChatMessage, recentChat } from './db.js';
-import { generateJsonWithSources, type Source } from './gemini.js';
+import { generateJsonWithSources, type FallbackOptions, type Source } from './gemini.js';
 import type { Lesson } from './lesson-types.js';
 import { answerParts, type Correction, type Incoming } from './review.js';
 
@@ -69,6 +69,7 @@ export async function chat(opts: {
   caption?: string;
   lesson: Lesson | null;
   todayHuman: string;
+  fallback?: FallbackOptions;
 }): Promise<ChatReply> {
   const { userId, incoming, caption, lesson, todayHuman } = opts;
   const history = await recentChat(userId, 10);
@@ -92,6 +93,7 @@ export async function chat(opts: {
     schema: CHAT_SCHEMA,
     thinking: 'low',
     search: config.chatSearch,
+    fallback: opts.fallback,
   });
 
   const reply = String(data.reply ?? '').trim();

@@ -82,6 +82,8 @@ Sources were read and checked in December 2026:
     - `prepare` (~17:00) makes tomorrow's lesson in its own function call; the evening and `catchup` runs try again if it failed;
     - `catchup` (~21:00) sends whatever is still missing today.
 
+    A run that could not finish queues another try with **Vercel Queues** (`api/queue.ts`): every hour for tomorrow's lesson, through the night, until it is made; every 15 minutes for content missing today, up to 21:00 UTC; after a minute if only time ran out.
+
     A run first makes its own content (the lesson or the news), then content for an earlier missed part only if at least 200 s of its time are left. It stops before the time limit and leaves the rest to the next run;
   - function limit 300 s.
 - **Neon Postgres** (free) over the HTTP driver.
@@ -94,6 +96,8 @@ Sources were read and checked in December 2026:
 | Speech | `gemini-3.8-flash-tts` → `gemini-3.8-flash-lite-tts` (voices Kore, Charon, Aoede, Puck) |
 
 Gemini 4 Hydrogen comes first everywhere; the older models are fallbacks. The blind check is most independent with a different model than the generator: set `GEMINI_CHECK_MODELS=gemini-3.6-flash,…` if you want that. Model IDs were checked against the Gemini docs in December 2026. Override them with env vars (see [.env.example](.env.example)). A quick 5xx gets one retry on the same model; a 429, a timeout (90 s) or another error moves to the next model, and a model that failed is tried last for 10 minutes. Lesson and news calls don't wait for a hanging model: after 45 s the next one starts in parallel and the first answer wins. If every model is down, scheduled runs keep trying until their time runs out.
+
+**When an answer can't be checked** because all models are busy: after 25 s the bot says (jokingly) that it is busy and keeps trying for 2 minutes; then it promises a second try and queues it for 5 minutes later; if that fails too, it apologises and asks to send the message again later. The second try still belongs to the task the message answered.
 
 ## Setup
 

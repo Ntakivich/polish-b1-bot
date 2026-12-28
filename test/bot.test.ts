@@ -15,12 +15,13 @@ const state = vi.hoisted(() => ({
   reviews: [] as any[],
   chat: [] as any[],
   touched: [] as number[],
+  claimed: new Set<number>(),
   taskMessages: new Map<string, { day: string; taskId: string }>(),
 }));
 
 vi.mock('../src/db.js', () => ({
   STAGES: ['morning', 'news', 'reading', 'evening'],
-  claimUpdate: async () => true,
+  claimUpdate: async (id: number) => !state.claimed.has(id) && !!state.claimed.add(id),
   cleanupOldRows: async () => {},
   getUser: async (id: number) => (state.users.has(id) ? { ...state.users.get(id) } : null),
   createUser: async (id: number, firstName: string) => {
@@ -111,6 +112,7 @@ vi.mock('../src/db.js', () => ({
 
 const clip = { bytes: new Uint8Array([0x4f, 0x67, 0x67, 0x53]), filename: 'x.ogg', seconds: 3 };
 const gemini = vi.hoisted(() => ({
+  ModelsBusyError: class ModelsBusyError extends Error {},
   HEDGE_MS: 45_000,
   generateJson: vi.fn(),
   generateJsonWithSources: vi.fn(),
@@ -119,14 +121,16 @@ const gemini = vi.hoisted(() => ({
   speakDialogue: vi.fn(),
 }));
 vi.mock('../src/gemini.js', () => gemini);
+const queue = vi.hoisted(() => ({ enqueue: vi.fn() }));
+vi.mock('../src/queue.js', () => queue);
 const news = vi.hoisted(() => ({ generateDigest: vi.fn() }));
 vi.mock('../src/news.js', () => news);
 
 process.env.TELEGRAM_BOT_TOKEN = '123:TEST';
 process.env.INVITE_CODE = 'tajne';
 
-const { createBot } = await import('../src/bot.js');
-const { runScheduledStage } = await import('../src/stages.js');
+const { createBot, retryAnswer } = await import('../src/bot.js');
+const { planRetries, retryDay, runScheduledStage } = await import('../src/stages.js');
 const { today, addDays } = await import('../src/lesson.js');
 
 // ---- fake Telegram API ------------------------------------------------------
@@ -436,6 +440,140 @@ describe('answers', () => {
     expect(call.parts[0].inlineData).toMatchObject({ mimeType: 'audio/ogg' });
     expect(texts().at(-1)).toContain('Usłyszałem:</i> „Dzisiaj byłem w kinie.”');
     vi.unstubAllGlobals();
+  });
+});
+
+describe('when the models are overloaded', () => {
+  const busy = () => new gemini.ModelsBusyError('503');
+  const voice = () => message({ voice: { file_id: 'v1', file_unique_id: 'u', duration: 5, mime_type: 'audio/ogg' } });
+  const deleted = () => sent('deleteMessage').map((c) => c.payload.message_id);
+
+  beforeEach(() => {
+    state.users.get(USER.id).pending = { day, taskId: 'speaking' };
+    state.deliveries.add(`${USER.id}|${day}|evening`);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([1, 2, 3]))));
+    queue.enqueue.mockResolvedValue(true);
+    return () => {
+      vi.unstubAllGlobals();
+      gemini.generateJson.mockReset();
+    };
+  });
+
+  it('promises a second try, which checks the same task and removes the note', async () => {
+    gemini.generateJson.mockRejectedValueOnce(busy());
+    const bot = await makeBot();
+    await bot.handleUpdate(voice());
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain('5 minut');
+    const noteId = sent('sendMessage')[0]!.result.message_id;
+    const [job, delay] = queue.enqueue.mock.calls[0]!;
+    expect(delay).toBe(300);
+    expect(job).toMatchObject({ type: 'answer', target: { day, taskId: 'speaking' }, noteId });
+
+    // Meanwhile another task was opened: the answer still belongs to the speaking task.
+    state.users.get(USER.id).pending = { day, taskId: 'writing' };
+    gemini.generateJson.mockResolvedValueOnce(reviewRaw({ transcript: 'Dzień dobry.', improved: 'Dzień dobry!' }));
+    calls = [];
+    const stored = JSON.parse(JSON.stringify(job)); // as it comes back from the queue
+    await retryAnswer(bot, stored);
+    expect(state.answers.at(-1)).toMatchObject({ task: 'speaking', kind: 'voice' });
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain('Usłyszałem');
+    expect(deleted()).toEqual([noteId]);
+
+    // Delivered twice by the queue: no second answer.
+    gemini.generateJson.mockResolvedValueOnce(reviewRaw({ transcript: 'Dzień dobry.' }));
+    calls = [];
+    await retryAnswer(bot, JSON.parse(JSON.stringify(job)));
+    expect(texts()).toHaveLength(0);
+    expect(state.answers).toHaveLength(1);
+  });
+
+  it('apologises when the second try fails too', async () => {
+    gemini.generateJson.mockRejectedValue(busy());
+    const bot = await makeBot();
+    await bot.handleUpdate(voice());
+    calls = [];
+    await retryAnswer(bot, queue.enqueue.mock.calls[0]![0]);
+    expect(queue.enqueue).toHaveBeenCalledTimes(1);
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toMatch(/Przepraszam.*prześlij mi tę wiadomość/s);
+    expect(deleted()).toHaveLength(1);
+    expect(state.answers).toHaveLength(0);
+  });
+
+  it('apologises at once if the second try cannot be queued', async () => {
+    queue.enqueue.mockResolvedValue(false);
+    gemini.generateJson.mockRejectedValueOnce(busy());
+    const bot = await makeBot();
+    await bot.handleUpdate(voice());
+    expect(texts().at(-1)).toContain('Przepraszam');
+    expect(deleted()).toHaveLength(1);
+  });
+
+  it('says it is busy when the result takes long, and removes that message', async () => {
+    const bot = await makeBot();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    gemini.generateJson.mockImplementationOnce(() => new Promise((r) => setTimeout(() => r(reviewRaw({ transcript: 'Tak.' })), 40_000)));
+    const handling = bot.handleUpdate(voice());
+    await vi.waitFor(() => expect(gemini.generateJson).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(41_000);
+    await handling;
+    vi.useRealTimers();
+    expect(texts()).toHaveLength(2);
+    expect(deleted()).toEqual([sent('sendMessage')[0]!.result.message_id]);
+    expect(queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('does not queue a try for an error that would repeat', async () => {
+    gemini.generateJson.mockRejectedValueOnce(new Error('bad schema'));
+    const bot = await makeBot();
+    await bot.handleUpdate(voice());
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    expect(texts()[0]).toContain('zacięło');
+  });
+});
+
+describe('trying again between the cron runs', () => {
+  const at = (d: string, time: string) => new Date(`${d}T${time}:00Z`);
+  const queued = () => queue.enqueue.mock.calls.map(([job, delay]) => [job.day, delay]);
+  const report = (over: object) => ({ day, run: 'morning', sent: 0, failed: 0, skipped: 0, paused: 0, summaries: 0, missing: [], prepared: false, ...over }) as any;
+
+  it('queues what is left: tomorrow hourly, today sooner, nothing after a full run', async () => {
+    const now = at(day, '16:10');
+    await planRetries(report({}), now);
+    await planRetries(report({ run: 'prepare', prepared: true }), now);
+    expect(queued()).toEqual([]);
+    await planRetries(report({ run: 'prepare' }), now);
+    await planRetries(report({ missing: ['news'] }), now);
+    await planRetries(report({ skipped: 2, missing: ['news'] }), now);
+    expect(queued()).toEqual([[addDays(day, 1), 3600], [day, 900], [day, 60]]);
+  });
+
+  it('keeps trying every hour through the night, until the lesson is there', async () => {
+    const bot = await makeBot();
+    const tomorrow = addDays(day, 1);
+    gemini.generateJson.mockRejectedValue(new gemini.ModelsBusyError('503'));
+    // 23:30 UTC is already “tomorrow” in Warsaw, and 05:00 UTC is before the first cron.
+    for (const now of [at(day, '17:30'), at(day, '23:30'), at(tomorrow, '05:00')]) await retryDay(bot.api, tomorrow, Date.now() + 270_000, now);
+    expect(queued()).toEqual([[tomorrow, 3600], [tomorrow, 3600], [tomorrow, 3600]]);
+    expect(new Set(queue.enqueue.mock.calls.map((c) => c[2])).size).toBe(3);
+    expect(calls).toHaveLength(0); // nobody gets messages at night
+
+    state.lessons.set(tomorrow, lessonFor(tomorrow));
+    await retryDay(bot.api, tomorrow, Date.now() + 270_000, at(tomorrow, '05:30'));
+    expect(queued()).toHaveLength(3);
+    gemini.generateJson.mockReset();
+  });
+
+  it('sends the due parts during the day and stops late in the evening', async () => {
+    const bot = await makeBot();
+    await retryDay(bot.api, day, Date.now() + 270_000, at(day, '21:30'));
+    expect(state.deliveries.size).toBe(0);
+    await retryDay(bot.api, day, Date.now() + 270_000, at(day, '07:15'));
+    expect(state.deliveries.has(`${USER.id}|${day}|morning`)).toBe(true);
+    expect(state.deliveries.has(`${USER.id}|${day}|reading`)).toBe(false);
+    expect(queued()).toEqual([]);
   });
 });
 

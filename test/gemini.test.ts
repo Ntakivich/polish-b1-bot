@@ -1,6 +1,6 @@
 import { ApiError } from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetCooldown, withFallback } from '../src/gemini.js';
+import { ModelsBusyError, resetCooldown, withFallback } from '../src/gemini.js';
 
 const busy = () => new ApiError({ status: 503, message: 'high demand' });
 /** Like a real request: it never answers, but can be aborted. */
@@ -65,7 +65,7 @@ describe('withFallback', () => {
     const deadline = Date.now() + 120_000;
     const fails = withFallback(['a'], async () => { throw busy(); }, { deadline }).catch((e) => e);
     await vi.advanceTimersByTimeAsync(120_000);
-    expect((await fails).status).toBe(503);
+    expect(await fails).toBeInstanceOf(ModelsBusyError);
   });
 
   it('does not go round again for a permanent error', async () => {
