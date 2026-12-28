@@ -264,6 +264,7 @@ export function createBot() {
   bot.on('poll_answer', async (ctx) => {
     const userId = ctx.pollAnswer.user?.id;
     if (!userId || !ctx.pollAnswer.option_ids.length) return; // an empty list = vote retracted
+    await touchUser(userId); // answering quizzes counts as being active (no automatic pause)
     const result = await answerPoll(ctx.pollAnswer.poll_id, userId, ctx.pollAnswer.option_ids);
     if (result?.kind === 'review') await rateCard(userId, result.ref, result.correct);
   });

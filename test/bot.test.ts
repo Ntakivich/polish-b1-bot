@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   polls: new Map<string, any>(),
   reviews: [] as any[],
   chat: [] as any[],
+  touched: [] as number[],
   taskMessages: new Map<string, { day: string; taskId: string }>(),
 }));
 
@@ -27,7 +28,7 @@ vi.mock('../src/db.js', () => ({
     state.users.set(id, user);
     return user;
   },
-  touchUser: async () => {},
+  touchUser: async (id: number) => void state.touched.push(id),
   setStatus: async (id: number, status: string) => void (state.users.get(id).status = status),
   setPending: async (id: number, pending: unknown) => void (state.users.get(id).pending = pending),
   useCheck: async () => true,
@@ -110,6 +111,7 @@ vi.mock('../src/db.js', () => ({
 
 const clip = { bytes: new Uint8Array([0x4f, 0x67, 0x67, 0x53]), filename: 'x.ogg', seconds: 3 };
 const gemini = vi.hoisted(() => ({
+  HEDGE_MS: 45_000,
   generateJson: vi.fn(),
   generateJsonWithSources: vi.fn(),
   generateText: vi.fn(async () => ({ text: 'Wyjaśnienie <reguła>.', sources: [] })),
@@ -511,7 +513,9 @@ describe('spaced repetition', () => {
     // Asked words wait until tomorrow if not answered, so other words get their turn.
     for (const c of state.cards.values()) expect(c.dueAt.getTime()).toBeGreaterThan(Date.now() + 19 * 3600_000);
 
+    state.touched.length = 0;
     await bot.handleUpdate(pollAnswer(pollId, poll.correct[0]));
+    expect(state.touched).toEqual([USER.id]); // a quiz answer keeps the learner active
     expect(state.reviews).toEqual([{ userId: USER.id, word: poll.ref, rating: 3 }]); // Rating.Good
     expect(state.cards.get(`${USER.id}|${poll.ref}`).dueAt.getTime()).toBeGreaterThan(Date.now() + 86_400_000);
 

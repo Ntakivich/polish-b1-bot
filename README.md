@@ -93,7 +93,7 @@ Sources were read and checked in December 2026:
 | Blind check, answer reviews, chat, daily summary | `gemini-4-hydrogen` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` |
 | Speech | `gemini-3.8-flash-tts` → `gemini-3.8-flash-lite-tts` (voices Kore, Charon, Aoede, Puck) |
 
-Gemini 4 Hydrogen comes first everywhere; the older models are fallbacks. The blind check is most independent with a different model than the generator: set `GEMINI_CHECK_MODELS=gemini-3.6-flash,…` if you want that. Model IDs were checked against the Gemini docs in December 2026. Override them with env vars (see [.env.example](.env.example)). A 5xx gets one retry on the same model; a 429 or other error moves to the next model.
+Gemini 4 Hydrogen comes first everywhere; the older models are fallbacks. The blind check is most independent with a different model than the generator: set `GEMINI_CHECK_MODELS=gemini-3.6-flash,…` if you want that. Model IDs were checked against the Gemini docs in December 2026. Override them with env vars (see [.env.example](.env.example)). A quick 5xx gets one retry on the same model; a 429, a timeout (90 s) or another error moves to the next model, and a model that failed is tried last for 10 minutes. Lesson and news calls don't wait for a hanging model: after 45 s the next one starts in parallel and the first answer wins. If every model is down, scheduled runs keep trying until their time runs out.
 
 ## Setup
 
