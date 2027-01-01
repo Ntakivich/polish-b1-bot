@@ -18,19 +18,19 @@
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
-    "@google/genai": "^3.8.0",
+    "@google/genai": "^3.12.0",
     "@grammyjs/auto-retry": "^2.0.2",
     "@neondatabase/serverless": "^1.2.2",
-    "@vercel/functions": "^3.12.2",
+    "@vercel/functions": "^4.0.8",
     "@vercel/queue": "^0.12.1",
-    "grammy": "^1.48.0",
+    "grammy": "^1.48.1",
     "opusscript": "^0.1.1",
     "ts-fsrs": "^6.0.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "tsx": "^4.23.15",
-    "typescript": "~7.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "~7.1",
     "vitest": "^5.1.2"
   }
 }
